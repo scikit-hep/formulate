@@ -35,7 +35,7 @@ runs `pre-commit` proper on pull requests, so hooks must stay compatible with bo
 `tests/test_constants.py` is the only file that evaluates expressions with the real engines.
 It imports `numexpr` at module scope — so `numexpr` is in the `test` group, not just `docs`,
 or the suite cannot be collected at all — and `importorskip`s `ROOT`, which CI installs only
-on Linux/Python 3.10. So `--group test` runs everything except the ROOT half, which skips.
+on Linux/Python 3.11. So `--group test` runs everything except the ROOT half, which skips.
 
 ## Architecture
 
@@ -144,7 +144,8 @@ contains a lone `&`. New syntax that people commonly get wrong belongs here.
   is marked `# pragma: no cover`; prefer deleting dead branches.
 - `filterwarnings = ["error"]` and `xfail_strict` are on — a new warning fails the suite.
 - mypy runs `--strict` over `src` only; the package ships `py.typed`.
-- Supported Python is 3.10+, and the CI matrix includes Windows and free-threaded 3.14.
+- Supported Python is 3.11+, and the CI matrix includes Windows and free-threaded 3.14 and 3.15.
+  numexpr has no 3.15 or 3.15t wheels yet, so on those jobs `uv` builds it from the sdist.
 - **No recursive tree walks.** `_traversal.fold` and `AST._walk` are the only two, and both
   use an explicit stack, so peak frame depth is a small constant whatever the expression
   size. Watch for walks arriving implicitly rather than being written: a dataclass-generated
@@ -152,6 +153,6 @@ contains a lone `&`. New syntax that people commonly get wrong belongs here.
   set `eq=False`.
   `tests/test_performance.py` runs at CPython's default recursion limit on purpose and nests
   1,000 levels deep, so a recursive walk added back anywhere fails there. The sizes in that file are
-  bounded by its 3s timing budget on the slowest job (Windows/3.10 under coverage), not by the
+  bounded by its 3s timing budget on the slowest job (Windows/3.11 under coverage), not by the
   stack.
 - Version comes from git tags via `hatch-vcs` (`_version.py` is generated; do not edit).
