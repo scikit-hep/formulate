@@ -428,7 +428,7 @@ def test_parse_errors_propagate():
 def test_missing_engine_library_says_how_to_install_it(monkeypatch, package):
     monkeypatch.setitem(sys.modules, package, None)
     with pytest.raises(
-        ModuleNotFoundError, match=rf"pip install formulate\[{package}\]"
+        ModuleNotFoundError, match=rf'pip install "formulate\[{package}\]"'
     ):
         getattr(extras, package)()
 
@@ -442,3 +442,55 @@ def test_numexpr_function_table_is_covered_by_the_numpy_engine():
     """What the NumExpr engine can run, the NumPy engine can too, but `contains`."""
     _, functions, _ = _evaluation._numpy_tables()
     assert set(NUMEXPR_FUNCTIONS) - set(functions) == {"contains"}
+
+
+# --- Edge cases ---
+
+
+def test_min_and_max_of_a_one_dimensional_awkward_array():
+    """These reduce to a scalar, or to None when empty, rather than an array."""
+    flat = ak.Array([3.0, 1.0, 2.0])
+    for function, expected in (("min", 1.0), ("max", 3.0)):
+        result = formulate.evaluate(f"{function}(x)", {"x": flat})
+        assert isinstance(result, np.ndarray)
+        assert result.shape == ()
+        assert result == expected
+        empty = ak.Array(np.array([], dtype=np.float64))
+        assert formulate.evaluate(f"{function}(x)", {"x": empty}) == 0
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.int64])
+def test_min_of_empty_entries_keeps_the_dtype(dtype):
+    result = formulate.evaluate("min(m)", {"m": np.zeros((2, 0), dtype=dtype)})
+    assert result.dtype == dtype
+
+
+@pytest.mark.parametrize("variables", [[1, 2], 42], ids=["list", "int"])
+def test_variables_of_the_wrong_type_are_not_reported_as_missing(variables):
+    with pytest.raises(TypeError):
+        formulate.evaluate("x + 1", variables)
+
+
+def test_guarded_division_and_log_do_not_warn():
+    """Both branches of `where` are computed, as NumPy is eager; the suite runs
+    with warnings as errors, so a warning here fails the test."""
+    x = np.array([0.0, 2.0, -1.0])
+    np.testing.assert_array_equal(
+        formulate.evaluate("where(x > 0, 1 / x, 0)", {"x": x}), [0.0, 0.5, 0.0]
+    )
+    np.testing.assert_array_equal(
+        formulate.evaluate("where(x > 0, log(x), 0)", {"x": x}), [0.0, np.log(2), 0.0]
+    )
+    result = formulate.evaluate("1 / x", {"x": x})
+    assert np.isinf(result[0])
+    assert np.isnan(formulate.evaluate("0 / x", {"x": x})[0])
+
+
+def test_overflow_still_follows_numpy_settings():
+    with pytest.raises(RuntimeWarning, match="overflow"):
+        formulate.evaluate("x * 1e308", {"x": np.array([10.0])})
+
+
+def test_jagged_division_by_zero_does_not_warn():
+    result = formulate.evaluate("1 / v", {"v": ak.Array([[0.0, 2.0], []])})
+    assert result.to_list() == [[math.inf, 0.5], []]

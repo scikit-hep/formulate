@@ -165,12 +165,19 @@ def evaluate(
     * ``arr[i]`` picks position ``i`` within every entry. An awkward array
       entry too short to have it gives a missing value, as ROOT gives no
       value there.
-    * ``&``, ``|``, ``^`` (NumExpr) and ``&&``, ``||``, ``!`` (ROOT) are
+    * ``&``, ``|``, ``^``, ``~`` (NumExpr) and ``&&``, ``||``, ``!`` (ROOT) are
       logical operations.
     * ``**`` is computed in floating point: integer operands are promoted,
       so ``n ** -1`` is a fraction, as in ROOT.
     * ``%`` is floating-point modulo, as in NumExpr and NumPy; see
       :ref:`issues-modulo` for how ROOT differs.
+    * Division by zero and invalid operations give ``inf`` and ``nan``
+      silently, as in NumExpr and ROOT, even though NumPy would warn: both
+      branches of ``where`` are computed, so a guarded
+      ``where(x > 0, 1 / x, 0)`` would otherwise warn about the values it
+      guards against. This overrides any ``np.errstate`` setting for
+      ``divide`` and ``invalid`` during the call; overflow and underflow are
+      left as they are.
 
     .. code-block:: pycon
 

@@ -63,6 +63,21 @@ Note also that ``%`` is specific to ``TTreeFormula``, the evaluator that
 formulate's ROOT syntax targets. ``TFormula`` compiles to C++, where ``%`` is
 integer-only, and will refuse to compile it against floating-point branches.
 
+.. _issues-division-by-zero:
+
+Division by zero gives 0 in ROOT and ``inf`` in NumExpr
+---------------------------------------------------------------------------
+
+``TTreeFormula`` checks for a zero divisor and returns 0, so ``1 / n`` is 0 in
+an entry where ``n`` is 0. NumExpr and NumPy follow IEEE 754 and give ``inf``
+(or ``nan`` for ``0 / 0``), and so does :func:`formulate.evaluate`, with
+either engine. formulate converts ``/`` in both directions unchanged, so this
+is, like ``%``, a difference in meaning that conversion does not flag. Only
+``/`` is special-cased in ROOT: ``n ** -1`` is ``inf`` there as well.
+
+Guard the division if the distinction matters, for example
+``where(n != 0, 1 / n, 0)``, which gives ROOT's result in NumExpr.
+
 .. _issues-scalar-reductions:
 
 Reductions of a scalar branch reduce the whole array

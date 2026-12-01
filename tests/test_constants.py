@@ -430,10 +430,10 @@ JAGGED_EXPRESSIONS = [
     "v > 2 && v < 5",
     "!(v > 2)",
     # Integer branch: logical operators are logical, and ** and / are
-    # floating point
+    # floating point, so the empty entry's n == 0 gives inf, silently
     "!n",
     "n && 2",
-    "(n + 1) ** -1",
+    "n ** -1",
     "n / 2",
 ]
 
@@ -503,3 +503,14 @@ def test_scalar_branch_reductions_differ_from_root(expr, jagged_tree):
     per_entry = ttree_instances(jagged_tree, expr)
     assert len({value for (value,) in per_entry}) == 1
     assert formulate.evaluate(expr, data, syntax="root").shape == ()
+
+
+def test_division_by_zero_differs_from_root(jagged_tree):
+    """TTreeFormula special-cases a zero divisor and gives 0; NumExpr, NumPy and
+    evaluate() give inf. (ROOT's own ** does not: n ** -1 is inf there too.)"""
+    expected_root = [[1 / 3], [0.0], [0.5]]
+    assert ttree_instances(jagged_tree, "1 / n") == expected_root
+    data = {"n": np.array([len(entry) for entry in JAGGED_ENTRIES], dtype=np.int32)}
+    for engine in ("numpy", "numexpr"):
+        result = formulate.evaluate("1 / n", data, syntax="root", engine=engine)
+        assert result.tolist() == [1 / 3, math.inf, 0.5]

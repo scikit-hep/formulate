@@ -20,7 +20,7 @@ def _missing(package: str, extra: str) -> str:
 
 or install formulate with the '{extra}' extra:
 
-    pip install formulate[{extra}]"""
+    pip install "formulate[{extra}]\""""
 
 
 def numpy() -> ModuleType:

@@ -72,6 +72,17 @@ picks one meaning and keeps it:
 
 * ``%`` is floating-point modulo, as in NumExpr and NumPy, which is *not* what
   ROOT computes for negative or fractional operands. See :ref:`issues-modulo`.
+* Division by zero and invalid operations give ``inf`` and ``nan`` without a
+  warning, as in NumExpr and ROOT. NumPy computes both branches of ``where``,
+  so without this a guarded expression would warn about exactly the values it
+  guards against:
+
+  .. jupyter-execute::
+
+     formulate.evaluate("where(x > 0, 1 / x, 0)", {"x": [0.0, 2.0]})
+
+  This takes precedence over an ``np.errstate`` you set for ``divide`` or
+  ``invalid``; overflow and underflow follow your settings as usual.
 * ROOT's ``a:b`` returns a tuple, one array per expression:
 
   .. jupyter-execute::

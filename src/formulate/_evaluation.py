@@ -70,12 +70,15 @@ def _bind(ast: "AST", variables: Any) -> dict[str, Any]:
     values: dict[str, Any] = {}
     missing: list[str] = []
     for name in ast.variables:
+        if variables is None:
+            missing.append(name)
+            continue
         try:
             values[name] = variables[name]
-        # LookupError covers KeyError from a dict or a DataFrame and the
-        # IndexError subclass an awkward record array raises; TypeError is
-        # what None gives, when nothing was passed at all.
-        except (LookupError, TypeError):
+        # KeyError from a dict or a DataFrame, and the IndexError subclass an
+        # awkward record array raises. Anything else, such as the TypeError
+        # from passing a list, is a mistake to report as it is.
+        except LookupError:
             missing.append(name)
     if missing:
         msg = f"Values were not given for: {', '.join(missing)}."
@@ -128,10 +131,16 @@ def _numpy_tables() -> tuple[
         def apply(array: Any) -> Any:
             if (ak := _awkward(array)) is not None:
                 result = getattr(ak, name)(array, axis=-1)
-                return result if empty is None else ak.fill_none(result, empty)
+                if empty is None:
+                    return result
+                # A 1-D array reduces to a scalar, or to None if it is empty,
+                # neither of which fill_none accepts.
+                if isinstance(result, ak.Array):
+                    return ak.fill_none(result, empty)
+                return empty if result is None else result
             shape = np.shape(array)
             if empty is not None and shape and shape[-1] == 0:
-                return np.zeros(shape[:-1])
+                return np.zeros(shape[:-1], dtype=getattr(array, "dtype", None))
             return reduce(array, axis=-1)
 
         return apply
@@ -242,7 +251,13 @@ def _evaluate_numpy(ast: "AST", variables: Any) -> Any:
 
     values = {name: _as_array(value) for name, value in _bind(ast, variables).items()}
     ready = evaluator(values)
-    result = fold(ast, lambda node: (node._children(), node._evaluator(ready)))
+    # Division by zero and invalid operations give inf and nan without a
+    # warning, as they do in NumExpr and ROOT. NumPy computes both branches of
+    # `where` eagerly, so otherwise a guarded `where(x > 0, 1 / x, 0)` warns
+    # about the very values it guards against. Overflow and underflow keep
+    # whatever the caller has set.
+    with extras.numpy().errstate(divide="ignore", invalid="ignore"):
+        result = fold(ast, lambda node: (node._children(), node._evaluator(ready)))
     if isinstance(result, tuple):
         return tuple(_as_array(output) for output in result)
     return _as_array(result)
