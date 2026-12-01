@@ -1,7 +1,7 @@
 Installation
 ===================
 
-Formulate needs Python 3.10 or newer, and can be installed with pip, with
+Formulate needs Python 3.11 or newer, and can be installed with pip, with
 conda, or from source. It is a pure-Python package with three small
 dependencies (``lark``, ``hepunits`` and ``ordered-set``); notably, it does
 **not** require ROOT or NumExpr, since it only reads and writes their syntax.

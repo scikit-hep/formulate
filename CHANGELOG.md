@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-No breaking changes. This is a bug-fix and maintenance release.
+This is a bug-fix and maintenance release. Its only breaking change is that Python 3.10, which has reached end of life, is no longer supported; Python 3.11 or newer is required.
 
 ### Bug fixes
 
@@ -24,7 +24,7 @@ No breaking changes. This is a bug-fix and maintenance release.
 - Each grammar is compiled on first use rather than at import, so parsing only one language costs only one parser.
 - The package ships a `py.typed` marker, so type checkers now see its annotations.
 - The documentation has been substantially expanded: every supported operator, function and constant is now listed with its spelling in each language, and the API reference is generated from real docstrings.
-- Python 3.14, including the free-threaded build, is tested in CI.
+- Python 3.14 and 3.15, including their free-threaded builds, are tested in CI.
 
 ## v1.0.1 (16 Oct. 2025)
 

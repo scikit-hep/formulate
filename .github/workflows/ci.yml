@@ -39,9 +39,15 @@ jobs:
       fail-fast: false
       matrix:
         python-version:
-          - "3.10"
+          - "3.11"
           - "3.14"
           - "3.14 python-freethreading"
+          # numexpr publishes no 3.15 or 3.15t wheels yet, so on these two the
+          # install step below builds it from the sdist. That needs nothing
+          # here beyond the compiler every runner image already has, and stops
+          # happening on its own once wheels are released.
+          - "3.15"
+          - "3.15 python-freethreading"
         runs-on:
           - ubuntu-latest
           - macOS-latest
@@ -61,12 +67,24 @@ jobs:
             python=${{ matrix.python-version }} uv
 
       - name: Install ROOT
-        if: runner.os == 'Linux' && matrix.python-version == '3.10'
+        if: runner.os == 'Linux' && matrix.python-version == '3.11'
         run: |
           micromamba install root -y
 
+      # conda-forge's Windows Python 3.15 moved its headers to
+      # <prefix>\include\python, but setuptools' bundled distutils still
+      # hardcodes <prefix>\include, so building numexpr from the sdist (see
+      # the matrix) fails with "Cannot open include file: 'Python.h'". cl.exe
+      # appends whatever is in CL to every command line, so pointing it at the
+      # directory the interpreter itself reports fixes the build without
+      # touching setuptools. On older layouts the path is one MSVC already
+      # searches, so this is harmless everywhere on Windows.
       - name: Install package
         run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            CL="/I$(python -c 'import sysconfig; print(sysconfig.get_path("include"))')"
+            export CL
+          fi
           uv pip install -U --group test .
 
       - name: Test with pytest
@@ -84,13 +102,13 @@ jobs:
       # since that matches nothing and the steps then run everywhere. See
       # actions/runner#3146.
       - name: Upload coverage to Codecov
-        if: runner.os == 'Linux' && matrix.python-version == '3.10' && github.event_name != 'release'
+        if: runner.os == 'Linux' && matrix.python-version == '3.11' && github.event_name != 'release'
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
 
       - name: Upload test results to Codecov
-        if: ${{ !cancelled() && runner.os == 'Linux' && matrix.python-version == '3.10' && github.event_name != 'release' }}
+        if: ${{ !cancelled() && runner.os == 'Linux' && matrix.python-version == '3.11' && github.event_name != 'release' }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}

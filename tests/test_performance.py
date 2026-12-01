@@ -65,7 +65,7 @@ def test_every_walk_handles_a_long_expression():
 # Deep enough that a single recursive frame per level would exhaust CPython's
 # default limit of 1000 frames. The sizes in this file are bounded by the time
 # limit rather than by the stack now, and the slowest job in the matrix is
-# Windows/3.10 under coverage, so keep them modest.
+# Windows/3.11 under coverage, so keep them modest.
 DEEP_NESTING = 1_000
 
 # Redundant parentheses, which the parser has to chew through but which leave
