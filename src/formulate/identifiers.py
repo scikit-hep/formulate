@@ -18,6 +18,7 @@ agree with the rest of Scikit-HEP.
 """
 
 import math
+import re
 
 from hepunits import constants
 from hepunits.units import coulomb, e_SI, electronvolt, joule, kelvin, m, mole, s
@@ -524,3 +525,25 @@ PYTHON_CONSTANTS = {
     "nan": "float('nan')",
 }
 """The value substituted for each constant when rendering to Python."""
+
+
+# ROOT branch names are not always identifiers -- `branch.leaf` is one name with
+# a dot in it, not an attribute access -- but NumExpr rejects any expression
+# containing one ("forbidden control characters") and has no quoting syntax to
+# get around it. Uproot has the same problem with C++ classnames and solves it
+# by hex-encoding, so formulate spells names the same way uproot does: a run of
+# characters that cannot appear in an identifier becomes those bytes in hex,
+# wrapped in underscores, making `branch.leaf` into `branch_2e_leaf`.
+#
+# A dot is the only such character that can reach here: `toast` requires every
+# dot-separated part of a symbol to be a Python identifier, so anything else is
+# a parse error long before this. The pattern is still uproot's, so that names
+# encode identically in both packages, which also means underscores are part of
+# a run: `a.b_c` encodes to `a_2e_b_5f_c` rather than to an `a_2e_b_c` that a
+# branch really called `a_2e_b_c` would collide with.
+_ENCODE_RUN = re.compile(r"[^A-Za-z0-9]+")
+
+
+def _encode_name(name: str) -> str:
+    """Hex-encode the parts of `name` that cannot appear in an identifier."""
+    return _ENCODE_RUN.sub(lambda run: f"_{run.group().encode().hex()}_", name)

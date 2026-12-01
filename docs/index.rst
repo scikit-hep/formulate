@@ -33,6 +33,7 @@ then start with the :doc:`quickstart/introduction`.
    :caption: Guide
 
    guide/expressions
+   guide/evaluation
    guide/speed
    guide/issues
 

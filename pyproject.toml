@@ -43,8 +43,10 @@ dependencies = [
 
 [project.optional-dependencies]
 # formulate only rewrites expression strings, so nothing is needed to import
-# it. What people reach for next is an engine to evaluate the NumExpr output
-# with, hence `pip install formulate[numexpr]`.
+# it. Evaluating an expression needs an engine to compute with: NumPy for
+# formulate's own `evaluate`, or NumExpr for its "numexpr" engine (which also
+# brings in NumPy). See `formulate.extras` for where each is imported.
+numpy = ["numpy"]
 numexpr = ["numexpr"]
 
 # Everything below is for working *on* formulate, and is a dependency group
@@ -58,6 +60,7 @@ test = [
     "hypothesis",
     "numpy",
     "numexpr",
+    "awkward",
 ]
 
 docs = [
@@ -69,6 +72,7 @@ docs = [
     "sphinx-autodoc-typehints",
     "jupyter-sphinx>=0.3.2",
     "numexpr",
+    "awkward",
 ]
 
 dev = [{ include-group = "test" }, { include-group = "docs" }, "prek"]
@@ -201,6 +205,8 @@ classes.exclude-protected = [
     "_children",
     "_format",
     "_serializer",
+    "_evaluator",
+    "_walk",
     "_asdict",
     "_fields",
     "_replace",

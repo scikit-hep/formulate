@@ -63,6 +63,67 @@ Note also that ``%`` is specific to ``TTreeFormula``, the evaluator that
 formulate's ROOT syntax targets. ``TFormula`` compiles to C++, where ``%`` is
 integer-only, and will refuse to compile it against floating-point branches.
 
+.. _issues-scalar-reductions:
+
+Reductions of a scalar branch reduce the whole array
+---------------------------------------------------------------------------
+
+When formulate :doc:`evaluates <evaluation>` an expression, ``Sum$``,
+``Min$``, ``Max$``, ``Length$`` (and NumExpr's ``sum``, ``prod``, ``min`` and
+``max``) work along the *last* axis of an array. For a jagged or 2-D branch
+that is per entry, which is what ROOT does. For a 1-D array, the last axis is
+the entries themselves, so the whole array is reduced to one value, which is
+what NumExpr does:
+
+.. jupyter-execute::
+
+   import numpy as np
+   import formulate
+
+   s = np.array([1.0, 2.0, 3.0])
+   print(formulate.evaluate("Sum$(s)", {"s": s}, syntax="root"))
+   print(formulate.evaluate("Length$(s)", {"s": s}, syntax="root"))
+
+ROOT applied to a scalar branch treats each entry as an array of one, so there
+``Sum$(s)`` is ``s`` and ``Length$(s)`` is 1, entry by entry. An expression
+written for ROOT that reduces a scalar branch therefore means something
+different when evaluated by formulate. There is rarely a reason to write one,
+since the reduction does nothing in ROOT; drop it, or reshape the array to one
+column (``s[:, np.newaxis]``) if ROOT's result is what you want.
+
+.. _issues-engines:
+
+The two evaluation engines do not accept or compute the same things
+---------------------------------------------------------------------------
+
+:func:`formulate.evaluate` has two engines, and they are not interchangeable.
+
+**They support different expressions.** The ``"numexpr"`` engine evaluates
+what :meth:`~formulate.AST.AST.to_numexpr` renders, so anything that does not
+convert to NumExpr -- indexing, ``Length$``, ``a:b``, ``TMath::Min`` -- is
+refused, as are reductions of an array with more than one dimension. The
+``"numpy"`` engine has no equivalent for the ROOT-only ``TMath`` functions or
+for NumExpr's ``contains``, which the ``"numexpr"`` engine does run. This is
+intended: each engine does what its library can do faithfully, and raises
+``ValueError`` for the rest.
+
+**They can compute different results for integers.** The ``"numpy"`` engine
+fixes the meaning of the operators that ROOT and NumExpr disagree on: logical
+operators are always logical, and ``**`` is always computed in floating point.
+The ``"numexpr"`` engine leaves the expression to NumExpr, where ``&``, ``|``,
+``^`` and ``~`` are bitwise on integers and an integer raised to a negative
+integer power is an error. On booleans and floating-point numbers the two
+agree:
+
+.. jupyter-execute::
+
+   n = np.array([1, 2, 4])
+   print(formulate.evaluate("!n", {"n": n}, syntax="root"))
+   print(formulate.evaluate("!n", {"n": n}, syntax="root", engine="numexpr"))
+
+If an expression applies logical operators to integer branches, compare them
+explicitly (``n != 0``) or use the default engine.
+
 Constructs with no equivalent raise rather than approximating
 ---------------------------------------------------------------------------
 
@@ -175,9 +236,11 @@ hexadecimal, wrapped in underscores.
 
    formulate.from_root("branch.leaf > 10").to_numexpr()
 
-**This is the name you have to supply when you evaluate.** ``.`` is ``0x2e``,
-so the array above must be passed to numexpr as ``branch_2e_leaf``, not as
-``branch.leaf``. :attr:`~formulate.AST.AST.variables` reports the original
+**This is the name you have to supply when you evaluate with numexpr
+yourself.** ``.`` is ``0x2e``, so the array above must be passed to numexpr as
+``branch_2e_leaf``, not as ``branch.leaf``. :func:`formulate.evaluate` does the
+encoding for you, with either engine, so there the array is passed under its
+original name. :attr:`~formulate.AST.AST.variables` reports the original
 name, since the tree keeps ROOT's spelling:
 
 .. jupyter-execute::

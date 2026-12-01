@@ -1,0 +1,444 @@
+"""Evaluation of parsed expressions, with both engines.
+
+The NumPy engine is checked against NumPy written out by hand, and against the
+NumExpr engine wherever both accept an expression, since agreeing with NumExpr
+is what lets the NumPy engine stand in for it. The jagged semantics -- what
+``Sum$``, ``Min$`` and ``arr[i]`` do with a variable number of values per entry
+-- were taken from ROOT's TTreeFormula on a ``v[n]/D`` branch holding
+``[[1, 2, 3], [], [4, 5]]``, and are pinned here with awkward arrays.
+"""
+
+from __future__ import annotations
+
+import math
+import sys
+
+import awkward as ak
+import numpy as np
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+from hypothesis.extra import numpy as hnp
+
+import formulate
+from formulate import _evaluation, extras
+from formulate.identifiers import (
+    BINARY_OPERATORS,
+    CONSTANTS,
+    FUNCTIONS,
+    NUMEXPR_FUNCTIONS,
+    UNARY_OPERATORS,
+)
+
+X = np.array([0.5, 1.5, 2.5, -3.0])
+Y = np.array([2.0, -1.0, 0.25, 4.0])
+N = np.array([1, 2, 4, 8])
+DATA = {"x": X, "y": Y, "n": N}
+
+# Ragged: three entries, the middle one empty.
+V = ak.Array([[1.0, 2.0, 3.0], [], [4.0, 5.0]])
+S = np.array([7.0, 7.0, 7.0])
+
+
+def numpy_engine(expression, variables=DATA, syntax="numexpr"):
+    return formulate.evaluate(expression, variables, syntax=syntax)
+
+
+def numexpr_engine(expression, variables=DATA, syntax="numexpr"):
+    return formulate.evaluate(expression, variables, syntax=syntax, engine="numexpr")
+
+
+# --- The tables ---
+
+
+def test_every_operator_has_an_implementation():
+    """`multi_out` is the exception: it builds a tuple and is not looked up."""
+    operators, _, _ = _evaluation._numpy_tables()
+    assert set(operators) == (UNARY_OPERATORS | BINARY_OPERATORS) - {"multi_out"}
+
+
+def test_every_constant_has_a_value():
+    _, _, constants = _evaluation._numpy_tables()
+    assert set(constants) == CONSTANTS
+
+
+def test_function_table_only_uses_canonical_names():
+    _, functions, _ = _evaluation._numpy_tables()
+    assert set(functions) <= FUNCTIONS
+
+
+@pytest.mark.parametrize("name", sorted(CONSTANTS))
+def test_constants_evaluate_to_their_value(name):
+    _, _, constants = _evaluation._numpy_tables()
+    result = formulate.evaluate(name)
+    expected = constants[name]
+    if isinstance(expected, float) and math.isnan(expected):
+        assert np.isnan(result)
+    else:
+        assert result == expected
+
+
+# --- Agreement with NumPy written by hand ---
+
+NUMPY_CASES = [
+    ("x + y", X + Y),
+    ("x - y", X - Y),
+    ("x * y", X * Y),
+    ("x / y", X / Y),
+    ("x % y", X % Y),
+    ("x ** 2", X**2),
+    ("-x", -X),
+    ("+x", +X),
+    ("x < y", X < Y),
+    ("x > y", X > Y),
+    ("x <= y", X <= Y),
+    ("x >= y", X >= Y),
+    ("x == y", X == Y),
+    ("x != y", X != Y),
+    ("(x > 0) & (y > 0)", (X > 0) & (Y > 0)),
+    ("(x > 0) | (y > 0)", (X > 0) | (Y > 0)),
+    ("(x > 0) ^ (y > 0)", (X > 0) ^ (Y > 0)),
+    ("~(x > 0)", ~(X > 0)),
+    ("sqrt(abs(x))", np.sqrt(np.abs(X))),
+    ("arctan2(x, y)", np.arctan2(X, Y)),
+    ("where(x > 1, x, y)", np.where(X > 1, X, Y)),
+    ("log1p(abs(x)) + expm1(y)", np.log1p(np.abs(X)) + np.expm1(Y)),
+    ("floor(x) + ceil(y)", np.floor(X) + np.ceil(Y)),
+    ("complex(x, y)", X + 1j * Y),
+    ("real(complex(x, y)) + imag(complex(x, y))", X + Y),
+    ("conj(complex(x, y))", X - 1j * Y),
+    ("sum(x)", X.sum()),
+    ("prod(x)", X.prod()),
+    ("min(x)", X.min()),
+    ("max(x)", X.max()),
+    ("pi * x", np.pi * X),
+]
+
+
+@pytest.mark.parametrize(("expression", "expected"), NUMPY_CASES)
+def test_numpy_engine_matches_numpy(expression, expected):
+    np.testing.assert_array_equal(numpy_engine(expression), expected)
+
+
+ROOT_CASES = [
+    ("x^2", X**2),
+    ("x > 0 && y > 0", (X > 0) & (Y > 0)),
+    ("x > 0 || y > 0", (X > 0) | (Y > 0)),
+    ("!(x > 0)", ~(X > 0)),
+    ("TMath::Min(x, y)", np.minimum(X, Y)),
+    ("TMath::Max(x, y)", np.maximum(X, Y)),
+    ("TMath::Log2(abs(x))", np.log2(np.abs(X))),
+    ("TMath::Power(x, 3)", X**3),
+    ("TMath::Infinity() > x", np.inf > X),
+    ("TMath::Pi() * x", np.pi * X),
+]
+
+
+@pytest.mark.parametrize(("expression", "expected"), ROOT_CASES)
+def test_root_syntax_matches_numpy(expression, expected):
+    np.testing.assert_array_equal(numpy_engine(expression, syntax="root"), expected)
+
+
+def test_parsed_expression_evaluates_directly():
+    parsed = formulate.from_root("TMath::Sqrt(x*x + y*y)")
+    np.testing.assert_array_equal(parsed.evaluate(DATA), np.sqrt(X * X + Y * Y))
+    np.testing.assert_array_equal(
+        formulate.evaluate(parsed, DATA), parsed.evaluate(DATA)
+    )
+
+
+# --- Agreement with the NumExpr engine ---
+
+SHARED = [case for case, _ in NUMPY_CASES if "complex" not in case] + [
+    "where((x > 0) & (y < 1), x * pi, -y)",
+    "sqrt(x ** 2 + y ** 2) > 1",
+]
+
+
+@pytest.mark.parametrize("expression", SHARED)
+def test_engines_agree(expression):
+    np.testing.assert_allclose(
+        numpy_engine(expression), numexpr_engine(expression), rtol=1e-12
+    )
+
+
+finite = st.floats(min_value=-1e6, max_value=1e6, allow_nan=False)
+
+
+@settings(max_examples=50, deadline=None)
+@given(
+    hnp.arrays(np.float64, 5, elements=finite),
+    hnp.arrays(np.float64, 5, elements=finite),
+)
+def test_engines_agree_on_arbitrary_data(x, y):
+    expression = "where(x > y, x * 2.5 - y, (x + y) / 3) + abs(x) * (y >= 0)"
+    np.testing.assert_allclose(
+        numpy_engine(expression, {"x": x, "y": y}),
+        numexpr_engine(expression, {"x": x, "y": y}),
+        rtol=1e-12,
+    )
+
+
+def test_engines_agree_on_dotted_names():
+    data = {"branch.leaf": X}
+    for engine in _evaluation.ENGINES:
+        np.testing.assert_array_equal(
+            formulate.evaluate("branch.leaf * 2", data, syntax="root", engine=engine),
+            X * 2,
+        )
+
+
+def test_numexpr_engine_supports_only_what_numexpr_can_spell():
+    with pytest.raises(ValueError, match="not supported in NumExpr"):
+        numexpr_engine("TMath::Min(x, y)", syntax="root")
+    with pytest.raises(ValueError, match="forbidden in NumExpr"):
+        numexpr_engine("m[0]", {"m": np.ones((2, 2))}, syntax="root")
+
+
+@pytest.mark.parametrize("value", [np.ones((2, 3)), V], ids=["rectangular", "jagged"])
+def test_numexpr_engine_refuses_to_reduce_more_than_one_dimension(value):
+    with pytest.raises(ValueError, match="cannot reduce 'v'"):
+        numexpr_engine("sum(v)", {"v": value})
+
+
+def test_numexpr_engine_reduces_one_dimension():
+    assert numexpr_engine("sum(x * 2)") == (X * 2).sum()
+
+
+# --- Dtypes and result types ---
+
+
+def test_power_is_floating_point():
+    """ROOT gives 1/n; NumPy alone would raise on an integer to a negative power."""
+    np.testing.assert_array_equal(numpy_engine("n ** -1"), 1 / N)
+    assert numpy_engine("n ** 2").dtype == np.float64
+    assert numpy_engine("2 ** -1") == 0.5
+
+
+def test_power_keeps_float32_and_complex():
+    x32 = X.astype(np.float32)
+    assert formulate.evaluate("x ** 2", {"x": x32}).dtype == np.float32
+    assert formulate.evaluate("pow(x, 2)", {"x": X + 1j}).dtype == np.complex128
+
+
+def test_division_of_integers_is_true_division():
+    np.testing.assert_array_equal(numpy_engine("n / 3"), N / 3)
+
+
+def test_logical_operators_are_logical_on_integers():
+    """ROOT's `!` and `&&` on integers, which NumPy's `~` and `&` get wrong."""
+    np.testing.assert_array_equal(numpy_engine("!n", syntax="root"), N == 0)
+    np.testing.assert_array_equal(
+        numpy_engine("n && 2", syntax="root"), np.ones(4, dtype=bool)
+    )
+
+
+def test_scalar_result_is_a_zero_dimensional_array():
+    result = formulate.evaluate("1 + 2")
+    assert isinstance(result, np.ndarray)
+    assert result.shape == ()
+    assert result == 3
+    assert isinstance(numpy_engine("sum(x)"), np.ndarray)
+
+
+def test_lists_are_converted_to_arrays():
+    """Otherwise `+` would concatenate them."""
+    np.testing.assert_array_equal(
+        formulate.evaluate("a + b", {"a": [1, 2], "b": [3, 4]}), [4, 6]
+    )
+
+
+def test_any_mapping_like_object_supplies_variables():
+    class Columns:
+        def __getitem__(self, name):
+            return {"x": X}[name]
+
+    np.testing.assert_array_equal(formulate.evaluate("x + 1", Columns()), X + 1)
+
+
+# --- ROOT's multiple outputs ---
+
+
+def test_colon_gives_a_flat_tuple():
+    result = numpy_engine("x:y:x+y", syntax="root")
+    assert isinstance(result, tuple)
+    assert len(result) == 3
+    for got, expected in zip(result, (X, Y, X + Y), strict=True):
+        np.testing.assert_array_equal(got, expected)
+
+
+def test_colon_converts_each_output():
+    first, second = formulate.evaluate("1:x", {"x": X}, syntax="root")
+    assert isinstance(first, np.ndarray)
+    np.testing.assert_array_equal(second, X)
+
+
+# --- Per-entry semantics on rectangular arrays ---
+
+M = np.arange(6.0).reshape(3, 2)
+
+
+def test_reductions_work_per_entry():
+    np.testing.assert_array_equal(numpy_engine("Sum$(m)", {"m": M}, "root"), M.sum(1))
+    np.testing.assert_array_equal(numpy_engine("Min$(m)", {"m": M}, "root"), M.min(1))
+    np.testing.assert_array_equal(numpy_engine("Max$(m)", {"m": M}, "root"), M.max(1))
+    np.testing.assert_array_equal(numpy_engine("prod(m)", {"m": M}), M.prod(1))
+
+
+def test_length_counts_per_entry():
+    np.testing.assert_array_equal(
+        numpy_engine("Length$(m)", {"m": M}, "root"), [2, 2, 2]
+    )
+    assert numpy_engine("Length$(x)", syntax="root") == len(X)
+
+
+def test_length_of_a_scalar_is_an_error():
+    with pytest.raises(ValueError, match="needs an array"):
+        formulate.evaluate("Length$(1)", syntax="root")
+
+
+def test_min_and_max_of_empty_entries_are_zero():
+    empty = np.zeros((3, 0))
+    for function in ("Min$", "Max$"):
+        np.testing.assert_array_equal(
+            numpy_engine(f"{function}(m)", {"m": empty}, "root"), np.zeros(3)
+        )
+    np.testing.assert_array_equal(numpy_engine("Sum$(m)", {"m": empty}, "root"), 0)
+
+
+def test_indexing_selects_within_each_entry():
+    np.testing.assert_array_equal(numpy_engine("m[1]", {"m": M}, "root"), M[:, 1])
+    cube = np.arange(24.0).reshape(2, 3, 4)
+    np.testing.assert_array_equal(
+        numpy_engine("c[2][3]", {"c": cube}, "root"), cube[:, 2, 3]
+    )
+
+
+def test_indexing_past_the_end_raises():
+    with pytest.raises(IndexError):
+        numpy_engine("m[2]", {"m": M}, "root")
+
+
+@pytest.mark.parametrize("index", ["n", "1.0", "n - 1"])
+def test_only_literal_indices_are_supported(index):
+    with pytest.raises(ValueError, match="non-negative integer literals"):
+        numpy_engine(f"m[{index}]", {"m": M, "n": N}, "root")
+
+
+# --- Jagged semantics, as measured in ROOT ---
+
+JAGGED_CASES = [
+    ("Sum$(v)", [6.0, 0.0, 9.0]),
+    ("Min$(v)", [1.0, 0.0, 4.0]),
+    ("Max$(v)", [3.0, 0.0, 5.0]),
+    ("Length$(v)", [3, 0, 2]),
+    # ROOT produces no value for an entry too short to have the position
+    ("v[1]", [2.0, None, 5.0]),
+    ("s + v", [[8.0, 9.0, 10.0], [], [11.0, 12.0]]),
+    ("Sum$(v) + v", [[7.0, 8.0, 9.0], [], [13.0, 14.0]]),
+    ("Sum$(v > 2)", [1, 0, 2]),
+    ("TMath::Sqrt(v)", [[1.0, math.sqrt(2), math.sqrt(3)], [], [2.0, math.sqrt(5)]]),
+]
+
+
+@pytest.mark.parametrize(("expression", "expected"), JAGGED_CASES)
+def test_jagged_arrays_follow_root(expression, expected):
+    result = numpy_engine(expression, {"v": V, "s": S}, "root")
+    assert isinstance(result, ak.Array)
+    assert result.to_list() == expected
+
+
+def test_jagged_indexing_two_levels_deep():
+    nested = ak.Array([[[1.0, 2.0], [3.0]], [[4.0]], []])
+    result = numpy_engine("w[0][1]", {"w": nested}, "root")
+    assert result.to_list() == [2.0, None, None]
+
+
+def test_awkward_record_array_supplies_variables():
+    events = ak.zip({"pt": V, "met": S}, depth_limit=1)
+    result = formulate.evaluate("Sum$(pt > met - 4)", events, syntax="root")
+    assert result.to_list() == [0, 0, 2]
+    with pytest.raises(NameError, match="eta"):
+        formulate.evaluate("eta", events)
+
+
+# --- Errors ---
+
+
+def test_missing_variables_are_all_reported():
+    with pytest.raises(NameError, match=r"for: a, b\."):
+        formulate.evaluate("a + x * b", {"x": X})
+
+
+def test_variables_are_required_when_the_expression_has_any():
+    with pytest.raises(NameError, match="for: x"):
+        formulate.evaluate("x + 1")
+
+
+def test_unsupported_function_names_the_engine():
+    with pytest.raises(ValueError, match='"erf" is not supported in the NumPy engine'):
+        numpy_engine("TMath::Erf(x)", syntax="root")
+
+
+def test_unsupported_construct_is_found_before_any_computation(monkeypatch):
+    """The whole tree is checked first, so nothing is computed for nothing."""
+    calls = []
+    operators, _, _ = _evaluation._numpy_tables()
+    monkeypatch.setitem(operators, "add", lambda *args: calls.append(args))
+    with pytest.raises(ValueError, match="not supported"):
+        numpy_engine("(x + y) * TMath::Erf(x)", syntax="root")
+    assert calls == []
+
+
+def test_unsupported_construct_is_reported_before_missing_variables():
+    with pytest.raises(ValueError, match="not supported"):
+        formulate.evaluate("TMath::Erf(x)", syntax="root")
+    with pytest.raises(ValueError, match="not supported"):
+        formulate.evaluate("TMath::Min(x, y)", syntax="root", engine="numexpr")
+
+
+def test_unknown_engine():
+    with pytest.raises(ValueError, match="Unknown engine 'jax'"):
+        formulate.evaluate("1", engine="jax")
+
+
+def test_unknown_syntax():
+    with pytest.raises(ValueError, match="Unknown syntax 'python'"):
+        formulate.evaluate("1", syntax="python")
+
+
+def test_syntax_selects_the_parser():
+    """`^` is XOR in NumExpr and a power in ROOT."""
+    a, b = np.array([True, False]), np.array([True, True])
+    np.testing.assert_array_equal(formulate.evaluate("a ^ b", {"a": a, "b": b}), a ^ b)
+    np.testing.assert_array_equal(
+        formulate.evaluate("x ^ 2", {"x": X}, syntax="root"), X**2
+    )
+
+
+def test_parse_errors_propagate():
+    with pytest.raises(formulate.ParseError):
+        formulate.evaluate("x &&", syntax="root")
+
+
+# --- Optional dependencies ---
+
+
+@pytest.mark.parametrize("package", ["numpy", "numexpr"])
+def test_missing_engine_library_says_how_to_install_it(monkeypatch, package):
+    monkeypatch.setitem(sys.modules, package, None)
+    with pytest.raises(
+        ModuleNotFoundError, match=rf"pip install formulate\[{package}\]"
+    ):
+        getattr(extras, package)()
+
+
+@pytest.mark.parametrize("package", ["numpy", "numexpr"])
+def test_extras_return_the_module(package):
+    assert getattr(extras, package)() is sys.modules[package]
+
+
+def test_numexpr_function_table_is_covered_by_the_numpy_engine():
+    """What the NumExpr engine can run, the NumPy engine can too, but `contains`."""
+    _, functions, _ = _evaluation._numpy_tables()
+    assert set(NUMEXPR_FUNCTIONS) - set(functions) == {"contains"}
