@@ -142,8 +142,8 @@ Coding Guidelines
 1. **Code Style**
 
    Formulate follows the PEP 8 style guide, enforced by ``ruff``. The hooks
-   installed above take care of the formatting for you; ``mypy`` also runs over
-   ``src`` in strict mode, so new code needs to be fully typed.
+   installed above take care of the formatting for you; ``ty`` also type-checks
+   ``src``, so new code needs to be fully typed.
 
 2. **Documentation**
 

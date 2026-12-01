@@ -175,7 +175,7 @@ class AST(metaclass=ABCMeta):
     # Unhashable for the same reason: a hash has to agree with an equality that
     # does not exist. `None` rather than a raising method so that the object is
     # honestly not Hashable, as `isinstance(node, Hashable)` reports.
-    __hash__ = None  # type: ignore[assignment]
+    __hash__ = None
 
     def _walk(self) -> Iterator["AST"]:
         """Yield every node in the tree, parents first and left to right.
@@ -311,7 +311,8 @@ class Literal(AST):
     def _format(self, *_parts: str) -> str:
         return str(self.value)
 
-    def _serializer(self, _backend: _Backend) -> Callable[..., str]:
+    def _serializer(self, backend: _Backend) -> Callable[..., str]:
+        del backend
         text = repr(self.value)
         return lambda: text
 
