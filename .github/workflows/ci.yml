@@ -71,8 +71,20 @@ jobs:
         run: |
           micromamba install root -y
 
+      # conda-forge's Windows Python 3.15 moved its headers to
+      # <prefix>\include\python, but setuptools' bundled distutils still
+      # hardcodes <prefix>\include, so building numexpr from the sdist (see
+      # the matrix) fails with "Cannot open include file: 'Python.h'". cl.exe
+      # appends whatever is in CL to every command line, so pointing it at the
+      # directory the interpreter itself reports fixes the build without
+      # touching setuptools. On older layouts the path is one MSVC already
+      # searches, so this is harmless everywhere on Windows.
       - name: Install package
         run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            CL="/I$(python -c 'import sysconfig; print(sysconfig.get_path("include"))')"
+            export CL
+          fi
           uv pip install -U --group test .
 
       - name: Test with pytest
