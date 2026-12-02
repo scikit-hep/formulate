@@ -119,18 +119,16 @@ fail_under = 100
 exclude_lines = ["pragma: no cover"]
 
 
-[tool.mypy]
-files = "src"
-python_version = "3.11"
-warn_unused_configs = true
-strict = true
-hide_error_codes = false
-enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
-warn_unreachable = true
+[tool.ty.src]
+include = ["src"]
 
-[[tool.mypy.overrides]]
-module = ["hepunits.*", "lark", "ordered_set", "formulate._version"]
-ignore_missing_imports = true
+[tool.ty.environment]
+python-version = "3.11"
+
+[tool.ty.rules]
+unused-ignore-comment = "error"
+blanket-ignore-comment = "error"
+redundant-cast = "error"
 
 [tool.ruff.lint]
 select = [

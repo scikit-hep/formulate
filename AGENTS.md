@@ -24,7 +24,7 @@ nox                         # default: lint + pylint + tests
 nox -s tests                # tests in an isolated env
 nox -s docs -- --serve      # build and serve the Sphinx docs
 nox -s coverage
-prek run --all-files        # ruff, ruff-format, mypy (strict, src only), codespell, zizmor
+prek run --all-files        # ruff, ruff-format, ty (src only), codespell, zizmor
 ```
 
 `prek` is a drop-in, much faster reimplementation of `pre-commit` — same
@@ -143,7 +143,7 @@ contains a lone `&`. New syntax that people commonly get wrong belongs here.
   without ROOT installed, so every job in the matrix can meet it. Genuinely unreachable code
   is marked `# pragma: no cover`; prefer deleting dead branches.
 - `filterwarnings = ["error"]` and `xfail_strict` are on — a new warning fails the suite.
-- mypy runs `--strict` over `src` only; the package ships `py.typed`.
+- `ty` type-checks `src` only; the package ships `py.typed`.
 - Supported Python is 3.11+, and the CI matrix includes Windows and free-threaded 3.14 and 3.15.
   numexpr has no 3.15 or 3.15t wheels yet, so on those jobs `uv` builds it from the sdist.
 - **No recursive tree walks.** `_traversal.fold` and `AST._walk` are the only two, and both
