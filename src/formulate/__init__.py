@@ -172,10 +172,10 @@ def evaluate(
     * ``%`` is floating-point modulo, as in NumExpr and NumPy; see
       :ref:`issues-modulo` for how ROOT differs.
     * Division by zero and invalid operations give ``inf`` and ``nan``
-      silently, as in NumExpr and ROOT, even though NumPy would warn: both
-      branches of ``where`` are computed, so a guarded
-      ``where(x > 0, 1 / x, 0)`` would otherwise warn about the values it
-      guards against. This overrides any ``np.errstate`` setting for
+      silently, as in NumExpr (see :ref:`issues-division-by-zero` for ROOT),
+      even though NumPy would warn: both branches of ``where`` are computed,
+      so a guarded ``where(x > 0, 1 / x, 0)`` would otherwise warn about the
+      values it guards against. This overrides any ``np.errstate`` setting for
       ``divide`` and ``invalid`` during the call; overflow and underflow are
       left as they are.
 

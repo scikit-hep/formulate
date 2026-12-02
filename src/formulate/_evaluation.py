@@ -252,10 +252,10 @@ def _evaluate_numpy(ast: "AST", variables: Any) -> Any:
     values = {name: _as_array(value) for name, value in _bind(ast, variables).items()}
     ready = evaluator(values)
     # Division by zero and invalid operations give inf and nan without a
-    # warning, as they do in NumExpr and ROOT. NumPy computes both branches of
-    # `where` eagerly, so otherwise a guarded `where(x > 0, 1 / x, 0)` warns
-    # about the very values it guards against. Overflow and underflow keep
-    # whatever the caller has set.
+    # warning, as they do in NumExpr (ROOT gives 0 for `/ 0`). NumPy computes
+    # both branches of `where` eagerly, so otherwise a guarded
+    # `where(x > 0, 1 / x, 0)` warns about the very values it guards against.
+    # Overflow and underflow keep whatever the caller has set.
     with extras.numpy().errstate(divide="ignore", invalid="ignore"):
         result = fold(ast, lambda node: (node._children(), node._evaluator(ready)))
     if isinstance(result, tuple):

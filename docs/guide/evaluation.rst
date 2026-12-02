@@ -73,9 +73,9 @@ picks one meaning and keeps it:
 * ``%`` is floating-point modulo, as in NumExpr and NumPy, which is *not* what
   ROOT computes for negative or fractional operands. See :ref:`issues-modulo`.
 * Division by zero and invalid operations give ``inf`` and ``nan`` without a
-  warning, as in NumExpr and ROOT. NumPy computes both branches of ``where``,
-  so without this a guarded expression would warn about exactly the values it
-  guards against:
+  warning, as in NumExpr (see :ref:`issues-division-by-zero` for ROOT). NumPy
+  computes both branches of ``where``, so without this a guarded expression
+  would warn about exactly the values it guards against:
 
   .. jupyter-execute::
 
