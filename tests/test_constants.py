@@ -3,7 +3,9 @@
 
 This is the only file that evaluates expressions with the systems formulate
 translates between, so it is what proves the tables hold the right *values*
-rather than merely the right spellings.  It is skipped unless ROOT is
+rather than merely the right spellings. It is also where
+:func:`formulate.evaluate` is held to what ROOT computes, jagged branches
+included.  It is skipped unless ROOT is
 importable (CI installs it on Linux only).
 
 The cases are driven off the identifier tables rather than hand-listed, so a
@@ -16,6 +18,7 @@ from __future__ import annotations
 import array
 import math
 
+import awkward as ak
 import numexpr
 import numpy as np
 import pytest
@@ -104,6 +107,16 @@ def test_root_and_numexpr_constants_hold_the_same_value(canonical, root_repr):
         root_eval(root_repr),
         numexpr_eval(formulate.from_root(root_repr).to_numexpr()),
         f"ROOT vs NumExpr for {canonical}",
+    )
+
+
+@pytest.mark.parametrize(("canonical", "root_repr"), sorted(ROOT_CONSTANTS.items()))
+def test_evaluated_constant_matches_root(canonical, root_repr):
+    """Including inf and nan, which only the NumPy engine can produce."""
+    assert_same_value(
+        root_eval(root_repr),
+        float(formulate.evaluate(root_repr, syntax="root")),
+        f"ROOT vs evaluate for {canonical}",
     )
 
 
@@ -246,6 +259,20 @@ def test_translated_expression_evaluates_the_same_in_root_and_python(expr):
     )
 
 
+@pytest.mark.parametrize("engine", ["numpy", "numexpr"])
+@pytest.mark.parametrize("expr", SHARED_EXPRESSIONS, ids=lambda x: x)
+def test_evaluated_expression_matches_root(expr, engine):
+    assert_same_value(
+        root_eval(formulate.from_root(expr).to_root()),
+        float(
+            formulate.evaluate(
+                expr, NUMPY_VARIABLE_VALUES, syntax="root", engine=engine
+            )
+        ),
+        f"ROOT vs evaluate(engine={engine!r}) for {expr!r}",
+    )
+
+
 @pytest.mark.parametrize("expr", SHARED_EXPRESSIONS, ids=lambda x: x)
 def test_root_expression_keeps_its_value_through_a_round_trip(expr):
     """ROOT -> NumExpr -> ROOT must not change what ROOT computes."""
@@ -354,6 +381,12 @@ def test_modulo_disagrees_between_root_and_numexpr(
         formulate.from_root("a%b").to_numexpr(), a=a, b=b
     ) == pytest.approx(expected_numexpr)
 
+    # ... and evaluate, with either engine, computes NumExpr's
+    for engine in ("numpy", "numexpr"):
+        assert formulate.evaluate(
+            "a%b", {"a": a, "b": b}, syntax="root", engine=engine
+        ) == pytest.approx(expected_numexpr)
+
     if (a, b) != (7.0, 3.0):
         assert expected_root != expected_numexpr
 
@@ -365,3 +398,119 @@ def test_root_modulo_is_c_modulo_on_truncated_operands(case):
     """The rule behind the numbers above, stated once."""
     a, b, expected_root, _ = case
     assert math.fmod(int(a), int(b)) == expected_root
+
+
+# --- evaluate() on jagged branches, against TTreeFormula ---
+#
+# ROOT's array functions and indexing are defined per entry, and an entry can
+# hold any number of values, including none. A tree with a variable-length
+# branch is the only way to see what TTreeFormula really does with that, and
+# what formulate.evaluate is meant to reproduce on the equivalent awkward array.
+
+JAGGED_ENTRIES = [[1.0, 2.0, 3.0], [], [4.0, 5.0]]
+SCALAR_VALUE = 7.0
+
+JAGGED_EXPRESSIONS = [
+    # Reductions, one value per entry, and 0 for the empty one
+    "Sum$(v)",
+    "Min$(v)",
+    "Max$(v)",
+    "Length$(v)",
+    "Max$(v) - Min$(v)",
+    "Sum$(v > 2)",
+    # Indexing: no value at all for an entry too short to have the position
+    "v[0]",
+    "v[1]",
+    "v[2]",
+    # Element-wise, with a per-entry scalar broadcast against the jagged branch
+    "s + v",
+    "v * s",
+    "Sum$(v) + v",
+    "TMath::Sqrt(v)",
+    "v > 2 && v < 5",
+    "!(v > 2)",
+    # Integer branch: logical operators are logical, and ** and / are
+    # floating point, so the empty entry's n == 0 gives inf, silently
+    "!n",
+    "n && 2",
+    "n ** -1",
+    "n / 2",
+]
+
+
+@pytest.fixture(scope="module")
+def jagged_tree():
+    tree = ROOT.TTree("jagged", "jagged")
+    size = array.array("i", [0])
+    values = array.array("d", [0.0] * max(map(len, JAGGED_ENTRIES)))
+    scalar = array.array("d", [SCALAR_VALUE])
+    tree.Branch("n", size, "n/I")
+    tree.Branch("v", values, "v[n]/D")
+    tree.Branch("s", scalar, "s/D")
+    for entry in JAGGED_ENTRIES:
+        size[0] = len(entry)
+        values[: len(entry)] = array.array("d", entry)
+        tree.Fill()
+    tree._formulate_buffers = (size, values, scalar)
+    return tree
+
+
+def ttree_instances(tree, expression: str) -> list[list[float]]:
+    """Every value TTreeFormula produces, entry by entry."""
+    formula = ROOT.TTreeFormula("f", expression, tree)
+    assert formula.GetNdim() != 0, f"ROOT failed to compile {expression!r}"
+    instances = []
+    for entry in range(tree.GetEntries()):
+        tree.GetEntry(entry)
+        instances.append([formula.EvalInstance(i) for i in range(formula.GetNdata())])
+    return instances
+
+
+def as_instances(result) -> list[list[float]]:
+    """formulate's result in the same shape: a missing value is no instance."""
+    instances = []
+    for row in ak.to_list(result):
+        if row is None:
+            instances.append([])
+        elif isinstance(row, list):
+            instances.append([float(value) for value in row])
+        else:
+            instances.append([float(row)])
+    return instances
+
+
+@pytest.mark.parametrize("expr", JAGGED_EXPRESSIONS)
+def test_evaluate_matches_ttreeformula_on_jagged_branches(expr, jagged_tree):
+    data = {
+        "v": ak.Array(JAGGED_ENTRIES),
+        "n": np.array([len(entry) for entry in JAGGED_ENTRIES], dtype=np.int32),
+        "s": np.full(len(JAGGED_ENTRIES), SCALAR_VALUE),
+    }
+    expected = ttree_instances(jagged_tree, expr)
+    got = as_instances(formulate.evaluate(expr, data, syntax="root"))
+    assert len(got) == len(expected)
+    for entry, (left, right) in enumerate(zip(expected, got, strict=True)):
+        assert len(left) == len(right), f"{expr!r}, entry {entry}: {left} != {right}"
+        for a, b in zip(left, right, strict=True):
+            assert_same_value(a, b, f"{expr!r}, entry {entry}")
+
+
+@pytest.mark.parametrize("expr", ["Sum$(s)", "Length$(s)"])
+def test_scalar_branch_reductions_differ_from_root(expr, jagged_tree):
+    """The documented exception: ROOT reduces a scalar branch entry by entry,
+    leaving it unchanged, while a 1-D array is reduced as a whole."""
+    data = {"s": np.full(len(JAGGED_ENTRIES), SCALAR_VALUE)}
+    per_entry = ttree_instances(jagged_tree, expr)
+    assert len({value for (value,) in per_entry}) == 1
+    assert formulate.evaluate(expr, data, syntax="root").shape == ()
+
+
+def test_division_by_zero_differs_from_root(jagged_tree):
+    """TTreeFormula special-cases a zero divisor and gives 0; NumExpr, NumPy and
+    evaluate() give inf. (ROOT's own ** does not: n ** -1 is inf there too.)"""
+    expected_root = [[1 / 3], [0.0], [0.5]]
+    assert ttree_instances(jagged_tree, "1 / n") == expected_root
+    data = {"n": np.array([len(entry) for entry in JAGGED_ENTRIES], dtype=np.int32)}
+    for engine in ("numpy", "numexpr"):
+        result = formulate.evaluate("1 / n", data, syntax="root", engine=engine)
+        assert result.tolist() == [1 / 3, math.inf, 0.5]

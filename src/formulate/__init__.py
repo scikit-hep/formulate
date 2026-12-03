@@ -12,6 +12,14 @@ it with :meth:`~formulate.AST.AST.to_root`,
     >>> formulate.from_root("TMath::Sqrt(x**2 + y**2) > 10").to_numexpr()
     '(sqrt(((x ** 2) + (y ** 2))) > 10)'
 
+It can also be computed on arrays directly, with :func:`evaluate`:
+
+.. code-block:: pycon
+
+    >>> import numpy as np
+    >>> formulate.evaluate("sqrt(x**2 + y**2)", {"x": np.array([3.0]), "y": np.array([4.0])})
+    array([5.])
+
 The parsed expression also reports what it refers to, through
 :attr:`~formulate.AST.AST.variables`,
 :attr:`~formulate.AST.AST.named_constants` and
@@ -20,7 +28,7 @@ The parsed expression also reports what it refers to, through
 
 import functools
 import importlib.resources
-from typing import Literal
+from typing import Any, Literal
 
 import lark
 
@@ -30,7 +38,7 @@ from .exceptions import ParseError
 
 # Ordered by prominence rather than alphabetically: the two parsing functions
 # are the entry points, and everything else is reached through what they return.
-__all__ = ["from_numexpr", "from_root", "ParseError", "__version__"]  # noqa: RUF022
+__all__ = ["from_numexpr", "from_root", "evaluate", "ParseError", "__version__"]  # noqa: RUF022
 
 
 @functools.cache
@@ -104,3 +112,89 @@ def from_numexpr(exp: str) -> AST.AST:
         new_e = exceptions.debug_numexpr(exp, e)
         raise new_e from e
     return toast.toast(ptree)
+
+
+def evaluate(
+    expression: str | AST.AST,
+    variables: Any = None,
+    *,
+    syntax: str = "numexpr",
+    engine: str = "numpy",
+) -> Any:
+    """Compute an expression on arrays.
+
+    :param expression: the expression, either as a string, which is parsed
+        according to `syntax`, or as already returned by :func:`from_root` or
+        :func:`from_numexpr`.
+    :param variables: what each variable in the expression is bound to:
+        anything that can be indexed by name, such as a ``dict`` of arrays, a
+        pandas ``DataFrame`` or an awkward record array. Lists are converted
+        to NumPy arrays. It may be omitted when the expression has no
+        variables.
+    :param syntax: the language a string `expression` is written in,
+        ``"numexpr"`` or ``"root"``. It matters: ``a^b`` is XOR in one and a
+        power in the other. Ignored when `expression` is already parsed.
+    :param engine: what computes the result. ``"numpy"`` applies NumPy
+        functions node by node, and works on any array NumPy dispatches to,
+        awkward and pandas included. ``"numexpr"`` passes the expression to
+        NumExpr, which is faster and uses less memory on large flat arrays,
+        but supports fewer expressions: those :meth:`AST.to_numexpr` can
+        render, and reductions only of one-dimensional arrays.
+    :returns: an array, or a tuple of arrays for ROOT's ``a:b``. A result
+        that would be a scalar is returned as a zero-dimensional NumPy array,
+        as NumExpr does.
+    :raises ParseError: if a string `expression` is not valid `syntax`.
+    :raises NameError: if a variable is missing from `variables`. Every
+        missing name is listed.
+    :raises ValueError: if the expression uses something the engine has no
+        equivalent for, or `syntax` or `engine` is not a known value.
+    :raises ModuleNotFoundError: if the engine's library is not installed.
+        Neither is installed with formulate; ``pip install formulate[numpy]``
+        or ``formulate[numexpr]`` adds one.
+
+    With the ``"numpy"`` engine, operators and functions mean the same thing
+    whichever language the expression was written in. The ``"numexpr"``
+    engine runs NumExpr's own operators, which differ on integers: see
+    :ref:`issues-engines`.
+
+    * The first axis of an array is the entries. ``sum``, ``prod``, ``min``,
+      ``max`` and ``length`` work along the *last* axis, so on a 2-D or
+      jagged array they give one value per entry, as ROOT's ``Sum$`` and
+      friends do, and on a 1-D array they reduce the whole array, as
+      NumExpr's do. ``min`` and ``max`` of an empty entry are 0, as in ROOT.
+    * ``arr[i]`` picks position ``i`` within every entry. An awkward array
+      entry too short to have it gives a missing value, as ROOT gives no
+      value there.
+    * ``&``, ``|``, ``^``, ``~`` (NumExpr) and ``&&``, ``||``, ``!`` (ROOT) are
+      logical operations.
+    * ``**`` is computed in floating point: integer operands are promoted,
+      so ``n ** -1`` is a fraction, as in ROOT.
+    * ``%`` is floating-point modulo, as in NumExpr and NumPy; see
+      :ref:`issues-modulo` for how ROOT differs.
+    * Division by zero and invalid operations give ``inf`` and ``nan``
+      silently, as in NumExpr (see :ref:`issues-division-by-zero` for ROOT),
+      even though NumPy would warn: both branches of ``where`` are computed,
+      so a guarded ``where(x > 0, 1 / x, 0)`` would otherwise warn about the
+      values it guards against. This overrides any ``np.errstate`` setting for
+      ``divide`` and ``invalid`` during the call; overflow and underflow are
+      left as they are.
+
+    .. code-block:: pycon
+
+        >>> import formulate
+        >>> import numpy as np
+        >>> x = np.array([1.0, 2.0, 3.0])
+        >>> formulate.evaluate("where(x > 1.5, x, 0)", {"x": x})
+        array([0., 2., 3.])
+        >>> formulate.evaluate("x > 1.5 && x < 2.5", {"x": x}, syntax="root")
+        array([False,  True, False])
+    """
+    if isinstance(expression, str):
+        if syntax == "numexpr":
+            expression = from_numexpr(expression)
+        elif syntax == "root":
+            expression = from_root(expression)
+        else:
+            msg = f"Unknown syntax {syntax!r}; expected 'numexpr' or 'root'."
+            raise ValueError(msg)
+    return expression.evaluate(variables, engine=engine)

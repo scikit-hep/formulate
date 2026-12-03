@@ -35,10 +35,11 @@ either direction between
 expressions, and can also render a parsed expression as plain Python using
 NumPy functions.
 
-It needs neither ROOT nor numexpr installed — it reads and writes their syntax,
-it does not evaluate anything — and it knows the places where the two languages
-disagree, such as `&&` and `&` binding differently against comparisons, or `^`
-meaning exponentiation in one and XOR in the other.
+It needs neither ROOT nor numexpr installed to translate — it reads and writes
+their syntax — and it knows the places where the two languages disagree, such as
+`&&` and `&` binding differently against comparisons, or `^` meaning
+exponentiation in one and XOR in the other. It can also evaluate an expression
+in either language on NumPy or awkward arrays.
 
 Full documentation: <https://formulate.readthedocs.io/>
 
@@ -57,6 +58,15 @@ conda install -c conda-forge formulate
 ```
 
 (`-c conda-forge` is only needed if you don't have the `conda-forge` channel already configured)
+
+Evaluating expressions needs an array library, which is not installed by
+default. Add the `numpy` extra for the default engine, or `numexpr` for the
+NumExpr engine:
+
+```bash
+pip install "formulate[numpy]"
+pip install "formulate[numexpr]"
+```
 
 ## Roadmap and releases
 
@@ -111,6 +121,23 @@ out what a selection needs to read:
 [2, 5, 1.5]
 ```
 
+### Evaluation
+
+`formulate.evaluate` computes an expression on arrays, in either syntax:
+
+```pycon
+>>> import numpy as np
+>>> data = {"px": np.array([3.0, 6.0]), "py": np.array([4.0, 8.0])}
+>>> formulate.evaluate("sqrt(px**2 + py**2)", data)
+array([ 5., 10.])
+>>> formulate.evaluate("TMath::Sqrt(px**2 + py**2) > 6", data, syntax="root")
+array([False,  True])
+```
+
+ROOT's array functions such as `Sum$` and `Length$` work per entry on jagged
+awkward arrays, and `engine="numexpr"` hands the expression to NumExpr instead
+of NumPy. See the [evaluation guide](https://formulate.readthedocs.io/latest/guide/evaluation.html).
+
 ### CLI
 
 The package also provides a command-line interface for converting expressions between different styles. To use it, simply run the `formulate` command followed by the input expression and the desired output.
@@ -146,6 +173,8 @@ Run `formulate --help` for the full list of options.
 - [Full documentation](https://formulate.readthedocs.io/)
 - [Supported expressions](https://formulate.readthedocs.io/latest/guide/expressions.html) —
   every operator, function and constant, and how each is spelled in each language
+- [Evaluating expressions](https://formulate.readthedocs.io/latest/guide/evaluation.html) —
+  computing an expression on NumPy or awkward arrays
 - [Common issues](https://formulate.readthedocs.io/latest/guide/issues.html) —
   where the languages disagree, and what formulate does about it
 - [API reference](https://formulate.readthedocs.io/latest/api/api.html)

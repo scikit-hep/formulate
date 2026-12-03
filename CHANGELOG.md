@@ -2,7 +2,12 @@
 
 ## Unreleased
 
-This is a bug-fix and maintenance release. Its only breaking change is that Python 3.10, which has reached end of life, is no longer supported; Python 3.11 or newer is required.
+This release adds evaluation of expressions, alongside bug fixes and maintenance. Its only breaking change is that Python 3.10, which has reached end of life, is no longer supported; Python 3.11 or newer is required.
+
+### Features
+
+- `formulate.evaluate()` and `AST.evaluate()` compute an expression on arrays, in either syntax. The default `"numpy"` engine works on NumPy and awkward arrays, jagged ones included, with ROOT's per-entry meaning for `Sum$`, `Min$`, `Length$` and indexing; the `"numexpr"` engine hands the expression to NumExpr. See the [evaluation guide](https://formulate.readthedocs.io/latest/guide/evaluation.html).
+- A new `numpy` extra, `pip install formulate[numpy]`, installs what the default engine needs. `formulate.extras` imports the optional libraries with an error that says how to install them.
 
 ### Bug fixes
 
