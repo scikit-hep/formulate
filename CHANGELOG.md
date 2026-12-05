@@ -25,6 +25,7 @@ This is a bug-fix and maintenance release. Its only breaking change is that Pyth
 - The package ships a `py.typed` marker, so type checkers now see its annotations.
 - The documentation has been substantially expanded: every supported operator, function and constant is now listed with its spelling in each language, and the API reference is generated from real docstrings.
 - Python 3.14 and 3.15, including their free-threaded builds, are tested in CI.
+- `tests/test_benchmarks.py` times reading and converting a long chain of binary operators, a real-world ROOT cut string and a function-heavy selection, through `pytest-benchmark`. Timing is off in a normal run, so the suite costs no more than before; `pytest --benchmark-enable` turns it on.
 
 ## v1.0.1 (16 Oct. 2025)
 
