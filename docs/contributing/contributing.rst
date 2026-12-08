@@ -142,8 +142,8 @@ Coding Guidelines
 1. **Code Style**
 
    Formulate follows the PEP 8 style guide, enforced by ``ruff``. The hooks
-   installed above take care of the formatting for you, and ``ty`` type-checks
-   ``src`` — please add type annotations to new code.
+   installed above take care of the formatting and require type annotations in
+   ``src``, and ``ty`` type-checks it, so new code needs to be fully typed.
 
 2. **Documentation**
 

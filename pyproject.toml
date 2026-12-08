@@ -144,6 +144,7 @@ select = [
     "E", "F", "W", # flake8
     "B", "B904", # flake8-bugbear
     "I", # isort
+    "ANN", # flake8-annotations
     "ARG", # flake8-unused-arguments
     "C4", # flake8-comprehensions
     "EM", # flake8-errmsg
@@ -190,6 +191,10 @@ ignore = [
     "PLR2004",
 ]
 flake8-unused-arguments.ignore-variadic-names = true
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["ANN"]
+"noxfile.py" = ["ANN"]
 
 
 [tool.pylint]

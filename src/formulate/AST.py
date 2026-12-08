@@ -312,6 +312,7 @@ class Literal(AST):
         return str(self.value)
 
     def _serializer(self, backend: _Backend) -> Callable[..., str]:
+        # Keep the base parameter name to satisfy LSP (ty's override check).
         del backend
         text = repr(self.value)
         return lambda: text
