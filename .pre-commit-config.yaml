@@ -6,7 +6,7 @@ ci:
   autofix_commit_msg: "style: pre-commit fixes"
   autoupdate_schedule: monthly
   # ty-pre-commit runs `uv check`, which needs network access that pre-commit.ci
-  # disables during hook execution. The full prek suite runs in CI via ci.yml instead.
+  # disables during hook execution. The full prek suite runs in CI via lint.yml instead.
   skip: [ty]
 
 repos:

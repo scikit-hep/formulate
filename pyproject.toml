@@ -125,10 +125,19 @@ include = ["src"]
 [tool.ty.environment]
 python-version = "3.11"
 
+[tool.ty.terminal]
+error-on-warning = true
+
 [tool.ty.rules]
-unused-ignore-comment = "error"
 blanket-ignore-comment = "error"
-redundant-cast = "error"
+disjoint-cast = "error"
+possibly-missing-attribute = "error"
+possibly-missing-import = "error"
+possibly-unresolved-reference = "error"
+redundant-condition-strict = "error"
+unsound-assignment = "error"
+unsound-return = "error"
+unsound-yield = "error"
 
 [tool.ruff.lint]
 select = [
