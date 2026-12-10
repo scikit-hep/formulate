@@ -144,6 +144,8 @@ Coding Guidelines
    Formulate follows the PEP 8 style guide, enforced by ``ruff``. The hooks
    installed above take care of the formatting and require type annotations in
    ``src``, and ``ty`` type-checks it, so new code needs to be fully typed.
+   Nothing checks that generic types are parameterized, so write
+   ``list[str]`` rather than a bare ``list``.
 
 2. **Documentation**
 
