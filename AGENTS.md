@@ -30,7 +30,10 @@ prek run --all-files        # ruff, ruff-format, ty (src only), codespell, zizmo
 `prek` is a drop-in, much faster reimplementation of `pre-commit` — same
 `.pre-commit-config.yaml`, same hook IDs, same subcommands. It is what the `dev` group installs
 and what `nox -s lint` runs. pre-commit.ci (configured by the `ci:` block in the config) still
-runs `pre-commit` proper on pull requests, so hooks must stay compatible with both.
+runs `pre-commit` proper on pull requests, so hooks must stay compatible with both. It skips
+the `ty` hook, though (`ci.skip`), because that hook runs `uv check`, which needs network
+access pre-commit.ci does not allow. `.github/workflows/lint.yml` runs the full hook suite,
+`ty` included, and is the only CI that type-checks — it is not a duplicate of pre-commit.ci.
 
 `tests/test_constants.py` is the only file that evaluates expressions with the real engines.
 It imports `numexpr` at module scope — so `numexpr` is in the `test` group, not just `docs`,
