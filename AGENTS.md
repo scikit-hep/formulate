@@ -95,7 +95,9 @@ Pipeline, in order:
    as NumExpr does (`_literal`), and gives float64 for integers in the `FLOATING` functions;
    `tests/test_evaluate.py` checks the engines agree on result dtypes. The `"numexpr"`
    engine renders `to_numexpr()` and calls NumExpr (or `ak.numexpr.evaluate` for awkward
-   input), with its own pre-checks for what NumExpr gets wrong. Engine-specific semantics
+   input). A reduction must be its outermost node: NumExpr computes only the argument, and
+   the NumPy engine's own reduction reduces it, so reductions never differ between the
+   engines. Engine-specific semantics
    (booleans in arithmetic, empty `Min$`, per-entry reductions) and the places the engines
    disagree are documented in `docs/guide/evaluation.rst` and `issues.rst`. `extras.py`
    imports the optional NumPy/NumExpr dependencies with an install hint.

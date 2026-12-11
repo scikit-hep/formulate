@@ -175,11 +175,11 @@ engine, which has no such limit, is the way out.
 **They can compute different results.** The ``"numpy"`` engine fixes the
 meaning of the operators ROOT and NumExpr spell differently, so an expression
 means the same thing whichever syntax it was written in. The ``"numexpr"``
-engine leaves the expression to NumExpr, which has its own rules. For
-expressions written in NumExpr syntax the two agree, since there both engines
-run NumExpr's operators: ``&``, ``|``, ``^`` and ``~`` are bitwise on integers
-and logical on booleans, and ``(flags & 4) != 0`` tests a bit in either. They
-differ in three places:
+engine leaves the expression to NumExpr, which has its own rules. The bitwise
+operators of NumExpr syntax agree, since there both engines run NumExpr's
+own: ``&``, ``|``, ``^`` and ``~`` are bitwise on integers and logical on
+booleans, and ``(flags & 4) != 0`` tests a bit in either. The engines differ
+in three places, the last two in either syntax:
 
 * ROOT's ``&&``, ``||`` and ``!`` are logical in the ``"numpy"`` engine. NumExpr
   has no logical operators, so the ``"numexpr"`` engine runs them as the bitwise

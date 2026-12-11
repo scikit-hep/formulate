@@ -708,7 +708,8 @@ of every table on this page, with a reduction only as the outermost operation
 In both engines every function takes a fixed number of arguments, and a call
 with any other number raises ``ValueError`` before anything is computed. The
 reductions take exactly one: NumExpr's optional axis argument is not accepted,
-since the axis is always the last one.
+since what they reduce is always fixed: every axis after the first, which is
+all the values of each entry.
 
 Inspecting an expression
 --------------------------------------
