@@ -35,6 +35,53 @@ ENGINES = ("numpy", "numexpr")
 REDUCTIONS = frozenset({"sum", "prod", "min", "max"})
 """Functions that reduce an array along its last axis."""
 
+ARITIES = {
+    **dict.fromkeys(
+        (
+            "abs",
+            "arccos",
+            "arccosh",
+            "arcsin",
+            "arcsinh",
+            "arctan",
+            "arctanh",
+            "ceil",
+            "conj",
+            "cos",
+            "cosh",
+            "exp",
+            "expm1",
+            "floor",
+            "imag",
+            "length",
+            "log",
+            "log10",
+            "log1p",
+            "log2",
+            "real",
+            "sin",
+            "sinh",
+            "sqrt",
+            "tan",
+            "tanh",
+            *REDUCTIONS,
+        ),
+        1,
+    ),
+    **dict.fromkeys(
+        ("arctan2", "complex", "contains", "pow", "tmath_max", "tmath_min"), 2
+    ),
+    "where": 3,
+}
+"""How many arguments each function either engine can run takes.
+
+Checked before anything is computed. A NumPy ufunc would otherwise take an
+extra argument as the array to write its result into, so ``sqrt(x, y)`` would
+overwrite ``y``, and NumExpr's own errors for a wrong count name its opcodes
+rather than the function. NumExpr's reductions take an optional axis, which is
+not accepted here: the axis is always the last one, as in ROOT.
+"""
+
 
 @dataclass(frozen=True, slots=True)
 class _Evaluator:
@@ -272,7 +319,13 @@ def _evaluate_numpy(ast: "AST", variables: Any) -> Any:
 def _evaluate_numexpr(ast: "AST", variables: Any) -> Any:
     ne = extras.numexpr()
     np = extras.numpy()
+    # Imported here because the AST module imports this one.
+    from .AST import Call  # noqa: PLC0415
+
     source = ast.to_numexpr()
+    for node in ast._walk():
+        if isinstance(node, Call):
+            node._check_arity()
     values = _bind(ast, variables)
     reduces = any(getattr(node, "function", None) in REDUCTIONS for node in ast._walk())
     if reduces:

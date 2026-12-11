@@ -22,6 +22,7 @@ from hypothesis.extra import numpy as hnp
 
 import formulate
 from formulate import _evaluation, extras
+from formulate.AST import Call, Symbol
 from formulate.identifiers import (
     BINARY_OPERATORS,
     CONSTANTS,
@@ -538,3 +539,79 @@ def test_overflow_still_follows_numpy_settings():
 def test_jagged_division_by_zero_does_not_warn():
     result = formulate.evaluate("1 / v", {"v": ak.Array([[0.0, 2.0], []])})
     assert result.to_list() == [[math.inf, 0.5], []]
+
+
+# --- Function arity ---
+
+
+def numpy_engine_functions():
+    _, functions, _ = _evaluation._numpy_tables()
+    return set(functions)
+
+
+def test_arity_table_covers_every_function_an_engine_runs():
+    assert set(_evaluation.ARITIES) == numpy_engine_functions() | set(NUMEXPR_FUNCTIONS)
+
+
+def call(function, count):
+    """`function` applied to `count` arguments; NumExpr's `where` wants a
+    boolean condition first."""
+    first = "c" if function == "where" else "x"
+    names = [first, *["x"] * (count - 1)] if count else []
+    return Call(function, tuple(Symbol(name) for name in names))
+
+
+ARITY_DATA = {"x": X + 4, "c": X > 0}
+
+
+@pytest.mark.parametrize("function", sorted(numpy_engine_functions()))
+def test_arity_table_matches_the_numpy_engine(function):
+    """Every function runs with the count the table gives, and no other."""
+    expected = _evaluation.ARITIES[function]
+    call(function, expected).evaluate(ARITY_DATA)
+    for count in (expected - 1, expected + 1):
+        with pytest.raises(ValueError, match=rf"takes {expected} argument"):
+            call(function, count).evaluate(ARITY_DATA)
+
+
+@pytest.mark.parametrize(
+    "function", sorted(set(NUMEXPR_FUNCTIONS) - {"contains", "pow"})
+)
+def test_arity_table_matches_the_numexpr_engine(function):
+    expected = _evaluation.ARITIES[function]
+    call(function, expected).evaluate(ARITY_DATA, engine="numexpr")
+    with pytest.raises(ValueError, match=rf"takes {expected} argument"):
+        call(function, expected + 1).evaluate(ARITY_DATA, engine="numexpr")
+
+
+def test_contains_arity_is_checked_by_the_numexpr_engine():
+    strings = np.array([b"abc", b"xyz"])
+    result = formulate.evaluate("contains(s, s)", {"s": strings}, engine="numexpr")
+    np.testing.assert_array_equal(result, [True, True])
+    with pytest.raises(ValueError, match='"contains" takes 2 arguments, not 1'):
+        formulate.evaluate("contains(s)", {"s": strings}, engine="numexpr")
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+def test_an_extra_argument_does_not_overwrite_an_array(engine):
+    """NumPy would take it as `out=` and write the result into it."""
+    y = Y.copy()
+    with pytest.raises(ValueError, match='"sqrt" takes 1 argument, not 2'):
+        formulate.evaluate("sqrt(x, y)", {"x": X, "y": y}, engine=engine)
+    np.testing.assert_array_equal(y, Y)
+
+
+def test_arity_errors_use_the_spelling_the_user_wrote():
+    with pytest.raises(ValueError, match='"TMath::Min" takes 2 arguments, not 1'):
+        numpy_engine("TMath::Min(x)", syntax="root")
+    with pytest.raises(ValueError, match='"where" takes 3 arguments, not 1'):
+        numpy_engine("where(x > 2)")
+
+
+def test_arity_is_checked_before_any_computation(monkeypatch):
+    calls = []
+    operators, _, _ = _evaluation._numpy_tables()
+    monkeypatch.setitem(operators, "add", lambda *args: calls.append(args))
+    with pytest.raises(ValueError, match="takes 1 argument"):
+        numpy_engine("(x + y) * sum(x, y)")
+    assert calls == []
