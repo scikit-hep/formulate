@@ -24,7 +24,7 @@ class ParseError(Exception):
         to details such as the line and column.
     """
 
-    def __init__(self, message: str, lark_error: lark.LarkError):
+    def __init__(self, message: str, lark_error: lark.LarkError) -> None:
         super().__init__(message)
         self.lark_error = lark_error
 

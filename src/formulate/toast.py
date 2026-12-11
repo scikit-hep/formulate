@@ -143,7 +143,7 @@ def _expand(ptnode: lark.Tree) -> tuple[Sequence[Any], Callable[..., AST.AST]]:
             return (), _constant(AST.Symbol(var_name))
 
         case lark.Tree(data="literal", children=children):
-            value = literal_eval(children[0])
+            value = literal_eval(str(children[0]))
             # A literal too big for a double overflows to infinity, and there
             # is no way to write infinity as a *literal* in any of the three
             # languages -- rendering it would emit a bare `inf`, which is not

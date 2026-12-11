@@ -24,13 +24,16 @@ nox                         # default: lint + pylint + tests
 nox -s tests                # tests in an isolated env
 nox -s docs -- --serve      # build and serve the Sphinx docs
 nox -s coverage
-prek run --all-files        # ruff, ruff-format, mypy (strict, src only), codespell, zizmor
+prek run --all-files        # ruff, ruff-format, ty (src only), codespell, zizmor
 ```
 
 `prek` is a drop-in, much faster reimplementation of `pre-commit` — same
 `.pre-commit-config.yaml`, same hook IDs, same subcommands. It is what the `dev` group installs
 and what `nox -s lint` runs. pre-commit.ci (configured by the `ci:` block in the config) still
-runs `pre-commit` proper on pull requests, so hooks must stay compatible with both.
+runs `pre-commit` proper on pull requests, so hooks must stay compatible with both. It skips
+the `ty` hook, though (`ci.skip`), because that hook runs `uv check`, which needs network
+access pre-commit.ci does not allow. `.github/workflows/lint.yml` runs the full hook suite,
+`ty` included, and is the only CI that type-checks — it is not a duplicate of pre-commit.ci.
 
 `tests/test_constants.py` is the only file that evaluates expressions with the real engines.
 It imports `numexpr` at module scope — so `numexpr` is in the `test` group, not just `docs`,
@@ -143,7 +146,7 @@ contains a lone `&`. New syntax that people commonly get wrong belongs here.
   without ROOT installed, so every job in the matrix can meet it. Genuinely unreachable code
   is marked `# pragma: no cover`; prefer deleting dead branches.
 - `filterwarnings = ["error"]` and `xfail_strict` are on — a new warning fails the suite.
-- mypy runs `--strict` over `src` only; the package ships `py.typed`.
+- `ty` type-checks `src` only; the package ships `py.typed`.
 - Supported Python is 3.11+, and the CI matrix includes Windows and free-threaded 3.14 and 3.15.
   numexpr has no 3.15 or 3.15t wheels yet, so on those jobs `uv` builds it from the sdist.
 - **No recursive tree walks.** `_traversal.fold` and `AST._walk` are the only two, and both
