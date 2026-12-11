@@ -112,9 +112,21 @@ Engines
    when any input has more than one dimension, because NumExpr would reduce the
    whole array rather than each entry.
 
+   Awkward arrays work here too, jagged ones included: they are passed to
+   awkward's ``ak.numexpr.evaluate``, which runs NumExpr on the values and
+   broadcasts per entry, so the result is an awkward array as it would be from
+   the default engine. NumPy input gives NumPy output.
+
 .. jupyter-execute::
 
    formulate.evaluate("sqrt(px**2 + py**2)", data, engine="numexpr")
+
+.. jupyter-execute::
+
+   import awkward as ak
+
+   jagged = ak.Array({"pt": [[50.0, 20.0], [], [40.0]], "met": [10.0, 5.0, 20.0]})
+   formulate.evaluate("pt > met", jagged, engine="numexpr")
 
 Start with the default, and switch to ``"numexpr"`` for large flat columns once
 the expression is known to be supported there. The engines deliberately differ
@@ -135,8 +147,6 @@ The first axis of every array is the entries, and ``sum``, ``prod``, ``min``,
 that gives one value per entry:
 
 .. jupyter-execute::
-
-   import awkward as ak
 
    events = ak.Array(
        {

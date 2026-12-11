@@ -139,7 +139,9 @@ def evaluate(
         awkward and pandas included. ``"numexpr"`` passes the expression to
         NumExpr, which is faster and uses less memory on large flat arrays,
         but supports fewer expressions: those :meth:`AST.to_numexpr` can
-        render, and reductions only of one-dimensional arrays.
+        render, and reductions only of one-dimensional arrays. Awkward
+        arrays, jagged ones included, go through awkward's
+        ``ak.numexpr.evaluate``.
     :returns: an array, or a tuple of arrays for ROOT's ``a:b``. A result
         that would be a scalar is returned as a zero-dimensional NumPy array,
         as NumExpr does.

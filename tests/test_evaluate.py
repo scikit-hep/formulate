@@ -348,6 +348,50 @@ def test_jagged_arrays_follow_root(expression, expected):
     assert result.to_list() == expected
 
 
+@pytest.mark.parametrize(
+    ("expression", "syntax"),
+    [
+        ("s + v", "root"),
+        ("v * s", "root"),
+        ("TMath::Sqrt(v)", "root"),
+        ("v > 2 && v < 5", "root"),
+        ("!(v > 2)", "root"),
+        ("where(v > 2, v, 0)", "numexpr"),
+    ],
+)
+def test_numexpr_engine_handles_jagged_arrays(expression, syntax):
+    """Through awkward's own NumExpr wrapper, which plain NumExpr cannot replace:
+    it only reads arrays NumPy can make rectangular."""
+    data = {"v": V, "s": S}
+    result = formulate.evaluate(expression, data, syntax=syntax, engine="numexpr")
+    assert isinstance(result, ak.Array)
+    assert result.to_list() == numpy_engine(expression, data, syntax).to_list()
+
+
+def test_numexpr_engine_keeps_missing_values():
+    with_none = ak.Array([[1.0, None], [], [2.0]])
+    result = formulate.evaluate("v * 2", {"v": with_none}, engine="numexpr")
+    assert result.to_list() == [[2.0, None], [], [4.0]]
+
+
+def test_numexpr_engine_keeps_the_array_library():
+    """awkward in, awkward out; NumPy in, NumPy out."""
+    flat = ak.Array([1.0, 2.0])
+    assert isinstance(
+        formulate.evaluate("x * 2", {"x": flat}, engine="numexpr"), ak.Array
+    )
+    assert isinstance(
+        formulate.evaluate("x * 2", {"x": np.array([1.0, 2.0])}, engine="numexpr"),
+        np.ndarray,
+    )
+
+
+def test_numexpr_engine_reduces_a_flat_awkward_array():
+    """awkward's wrapper cannot reduce, so this goes to NumExpr directly."""
+    result = formulate.evaluate("sum(x)", {"x": ak.Array([1.0, 2.0])}, engine="numexpr")
+    assert result == 3.0
+
+
 def test_jagged_indexing_two_levels_deep():
     nested = ak.Array([[[1.0, 2.0], [3.0]], [[4.0]], []])
     result = numpy_engine("w[0][1]", {"w": nested}, "root")

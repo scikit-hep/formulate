@@ -290,6 +290,18 @@ def _evaluate_numexpr(ast: "AST", variables: Any) -> Any:
         _encode_name(name) if "." in name else name: value
         for name, value in values.items()
     }
+    # NumExpr itself only reads arrays NumPy can make rectangular, so awkward
+    # input goes through awkward's wrapper around it, which runs NumExpr on the
+    # flat contents and broadcasts per entry, as the NumPy engine does. That
+    # wrapper cannot reduce, but nor does it need to: a reduction is only
+    # allowed above when every input is one-dimensional, and then plain NumExpr
+    # reads the awkward arrays as NumPy ones.
+    evaluate = ne.evaluate
+    if not reduces:
+        for value in values.values():
+            if (ak := _awkward(value)) is not None:
+                evaluate = ak.numexpr.evaluate
+                break
     # An empty global_dict stops NumExpr from looking for anything in the
     # caller's frame; every name it needs is in local_dict.
-    return ne.evaluate(source, local_dict=local_dict, global_dict={})
+    return evaluate(source, local_dict=local_dict, global_dict={})

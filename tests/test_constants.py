@@ -479,15 +479,31 @@ def as_instances(result) -> list[list[float]]:
     return instances
 
 
-@pytest.mark.parametrize("expr", JAGGED_EXPRESSIONS)
-def test_evaluate_matches_ttreeformula_on_jagged_branches(expr, jagged_tree):
+# The element-wise expressions above that the NumExpr engine can also run:
+# it has no indexing or per-entry reductions, and its operators are NumExpr's
+# own, which are bitwise on integers and refuse negative integer powers.
+NUMEXPR_JAGGED_EXPRESSIONS = [
+    "s + v",
+    "v * s",
+    "TMath::Sqrt(v)",
+    "v > 2 && v < 5",
+    "!(v > 2)",
+]
+
+
+@pytest.mark.parametrize(
+    ("expr", "engine"),
+    [(expr, "numpy") for expr in JAGGED_EXPRESSIONS]
+    + [(expr, "numexpr") for expr in NUMEXPR_JAGGED_EXPRESSIONS],
+)
+def test_evaluate_matches_ttreeformula_on_jagged_branches(expr, engine, jagged_tree):
     data = {
         "v": ak.Array(JAGGED_ENTRIES),
         "n": np.array([len(entry) for entry in JAGGED_ENTRIES], dtype=np.int32),
         "s": np.full(len(JAGGED_ENTRIES), SCALAR_VALUE),
     }
     expected = ttree_instances(jagged_tree, expr)
-    got = as_instances(formulate.evaluate(expr, data, syntax="root"))
+    got = as_instances(formulate.evaluate(expr, data, syntax="root", engine=engine))
     assert len(got) == len(expected)
     for entry, (left, right) in enumerate(zip(expected, got, strict=True)):
         assert len(left) == len(right), f"{expr!r}, entry {entry}: {left} != {right}"
