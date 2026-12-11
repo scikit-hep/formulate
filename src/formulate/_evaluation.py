@@ -699,8 +699,12 @@ def _evaluate_numexpr(ast: "AST", variables: Any) -> Any:
             break
     try:
         # An empty global_dict stops NumExpr from looking for anything in the
-        # caller's frame; every name it needs is in local_dict.
-        result = evaluate(source, local_dict=local_dict, global_dict={})
+        # caller's frame; every name it needs is in local_dict. Casting
+        # "same_kind" is NumExpr's own default, which awkward's wrapper
+        # replaces with "safe", refusing the uint64 NumExpr reads as int64.
+        result = evaluate(
+            source, local_dict=local_dict, global_dict={}, casting="same_kind"
+        )
     except NotImplementedError as err:
         # NumExpr has no opcode for `^` on floats; see the NumPy engine's xor.
         if "'xor_" in str(err):

@@ -22,6 +22,7 @@ from hypothesis.extra import numpy as hnp
 
 import formulate
 from formulate import _evaluation, extras
+from formulate._evaluation import _awkward_dtype
 from formulate.AST import Call, Symbol
 from formulate.identifiers import (
     ARITIES,
@@ -483,6 +484,19 @@ def test_awkward_inputs_are_widened_without_losing_their_structure():
     small = ak.values_astype(ak.Array([[4], []]), np.int16)
     result = numpy_engine("sqrt(x)", {"x": small})
     assert str(ak.type(result)) == "2 * var * float64"
+
+
+@pytest.mark.parametrize("dtype", sorted(WIDENED))
+@pytest.mark.parametrize("jagged", [False, True], ids=["flat", "jagged"])
+def test_awkward_inputs_are_widened_in_the_numexpr_engine(dtype, jagged):
+    """awkward's NumExpr wrapper casts 'safe' unless told otherwise, which
+    refuses the uint64 that plain NumExpr reads as an int64."""
+    values = TYPED.astype(dtype)
+    x = ak.unflatten(values, [2, 0, 2]) if jagged else ak.Array(values)
+    result = numexpr_engine("x + 1", {"x": x})
+    assert ak.to_list(ak.flatten(result, axis=None)) == [1, 2, 4, 8]
+    assert _awkward_dtype(result) == WIDENED[dtype]
+    assert ak.to_list(result) == ak.to_list(numpy_engine("x + 1", {"x": x}))
 
 
 def test_awkward_records_are_left_for_awkward_to_refuse():
