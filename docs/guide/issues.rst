@@ -109,6 +109,31 @@ different when evaluated by formulate. There is rarely a reason to write one,
 since the reduction does nothing in ROOT; drop it, or reshape the array to one
 column (``s[:, np.newaxis]``) if ROOT's result is what you want.
 
+.. _issues-nan-min-max:
+
+``Min$`` and ``Max$`` skip NaN, which ROOT does not
+---------------------------------------------------------------------------
+
+ROOT's ``Min$`` and ``Max$`` compare each value with the smallest (or
+largest) so far, and every comparison with NaN is false, so what a NaN in an
+entry does depends on where it is: ``Min$`` of ``[1, nan, 0.5]`` is 0.5, and
+of ``[nan, 2]`` is NaN. There is no rule to reproduce there, so when
+formulate :doc:`evaluates <evaluation>` ``min``, ``max``, ``Min$`` or
+``Max$``, it skips NaN, as ``np.fmin`` does, in both engines and whether the
+data is a NumPy or an awkward array. An entry of nothing but NaN gives NaN,
+and an entry of nothing at all gives 0, as in ROOT:
+
+.. jupyter-execute::
+
+   import awkward as ak
+
+   nan = float("nan")
+   v = ak.Array([[nan, 2.0], [1.0, nan], [nan, nan], []])
+   print(formulate.evaluate("Min$(v)", {"v": v}, syntax="root"))
+
+``Sum$`` and ``prod`` do not skip anything: a NaN in an entry makes its sum
+NaN, as in ROOT.
+
 .. _issues-engines:
 
 The two evaluation engines do not accept or compute the same things
@@ -136,8 +161,6 @@ missing values skipped, and an empty array or entry reduced as ROOT reduces
 one:
 
 .. jupyter-execute::
-
-   import awkward as ak
 
    v = ak.Array([[0.5, 1.5, 2.5], [], [3.0, None]])
    print(formulate.evaluate("sum(v > 1)", {"v": v}, engine="numexpr"))

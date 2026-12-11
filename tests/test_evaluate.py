@@ -210,6 +210,8 @@ REDUCED = {
     "option": ak.Array([[1.0, None, 3.0], None, [], [None]]),
     "flat-option": ak.Array([1.0, None, 3.0]),
     "integer": ak.Array([[1, 2], [], [3]]),
+    "nan": np.array([[math.nan, 2.0], [1.0, math.nan], [math.nan, math.nan]]),
+    "jagged-nan": ak.Array([[math.nan, 2.0], [math.nan], [], [math.nan, None], None]),
 }
 
 
@@ -225,10 +227,52 @@ def test_engines_agree_on_reductions(argument, value, function):
     assert type(result) is type(expected)
     if isinstance(expected, ak.Array):
         assert ak.type(result) == ak.type(expected)
-        assert result.to_list() == expected.to_list()
+        # assert_equal, unlike ==, counts NaN as equal to NaN.
+        np.testing.assert_equal(result.to_list(), expected.to_list())
     else:
         assert result.dtype == expected.dtype
         np.testing.assert_array_equal(result, expected)
+
+
+NAN = math.nan
+NAN_CASES = {
+    "rectangular": np.array([[NAN, 2.0], [1.0, NAN], [NAN, NAN]]),
+    "jagged": ak.Array([[NAN, 2.0], [1.0, NAN], [NAN, NAN]]),
+    "nested": ak.Array([[[NAN], [2.0]], [[1.0, NAN]], [[NAN], [NAN]]]),
+}
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+@pytest.mark.parametrize("function", ["Min$", "Max$"])
+@pytest.mark.parametrize("value", NAN_CASES.values(), ids=NAN_CASES.keys())
+def test_min_and_max_skip_nan(value, function, engine):
+    """ROOT's answer depends on where the NaN is, so there is none to match:
+    NaN is skipped, as awkward skips it, and an entry of only NaN is NaN."""
+    data = {"v": value}
+    result = formulate.evaluate(f"{function}(v)", data, syntax="root", engine=engine)
+    np.testing.assert_equal(ak.to_list(result), [2.0, 1.0, NAN])
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+@pytest.mark.parametrize("function", ["min", "max"])
+@pytest.mark.parametrize(
+    "value",
+    [np.array([NAN, 2.0]), ak.Array([NAN, 2.0]), ak.Array([NAN, None, 2.0])],
+    ids=["numpy", "awkward", "awkward-option"],
+)
+def test_min_and_max_of_a_flat_array_skip_nan(value, function, engine):
+    """awkward alone skips NaN in a jagged array, but not in a flat one."""
+    result = formulate.evaluate(f"{function}(v)", {"v": value}, engine=engine)
+    assert result == 2.0
+    only_nan = formulate.evaluate(f"{function}(v)", {"v": value[:1]}, engine=engine)
+    assert np.isnan(only_nan)
+
+
+def test_min_of_nan_keeps_the_dtype():
+    v = ak.values_astype(ak.Array([[NAN, 2.0], [NAN], []]), np.float32)
+    result = numpy_engine("Min$(v)", {"v": v}, "root")
+    np.testing.assert_equal(result.to_list(), [2.0, NAN, 0.0])
+    assert str(ak.type(result)) == "3 * float32"
 
 
 def test_numexpr_engine_reduces_one_dimension():

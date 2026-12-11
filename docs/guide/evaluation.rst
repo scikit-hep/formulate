@@ -236,9 +236,10 @@ gives one value per entry:
    print(formulate.evaluate("Sum$(pt)", events, syntax="root"))
    print(formulate.evaluate("Length$(pt)", events, syntax="root"))
 
-``Min$`` and ``Max$`` of an empty entry are 0, as they are in ROOT. An entry
-that is missing altogether, ``None`` in awkward, stays missing, as it does for
-``Sum$`` and ``Length$``:
+``Min$`` and ``Max$`` of an empty entry are 0, as they are in ROOT, and they
+skip NaN (see :ref:`issues-nan-min-max`). An entry that is missing
+altogether, ``None`` in awkward, stays missing, as it does for ``Sum$`` and
+``Length$``:
 
 .. jupyter-execute::
 

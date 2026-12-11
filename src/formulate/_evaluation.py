@@ -273,7 +273,12 @@ def _numpy_tables() -> tuple[
         return array
 
     def reduction(name: str) -> Callable[[Any], Any]:
-        reduce = getattr(np, name)
+        # min and max skip NaN, as awkward's do, so that the result does not
+        # depend on whether the data is jagged; NaN only for an entry of
+        # nothing else, the one value it has.
+        reduce = {"min": np.fmin.reduce, "max": np.fmax.reduce}.get(
+            name, getattr(np, name)
+        )
         # What ROOT's Min$ and Max$ give for an entry with no elements, rather
         # than None or an error. Sum$ and the product have an identity of
         # their own, and NumPy and awkward both already give it.
@@ -291,15 +296,21 @@ def _numpy_tables() -> tuple[
                 # values, finds the entries with nothing to reduce: those are
                 # replaced with a 0 of the input's own dtype, since a Python 0
                 # would widen float32 to float64.
-                result = getattr(ak, name)(array, axis=-1, mask_identity=False)
                 dtype = _awkward_dtype(array)
-                zero = (np.float64 if dtype is None else dtype.type)(0)
+                number = np.float64 if dtype is None else dtype.type
                 empty = ak.count(array, axis=-1) == 0
-                # A 1-D array reduces to a NumPy scalar, which ak.where does
-                # not accept.
-                if isinstance(result, ak.Array):
-                    return ak.where(empty, zero, result)
-                return zero if empty else result
+                # NaN is skipped as np.fmin.reduce skips it, by making it a
+                # missing value: awkward skips it in a jagged array but not in
+                # a flat one. An entry of nothing but NaN is then NaN.
+                all_nan = None
+                if dtype is not None and dtype.kind == "f":
+                    all_nan = ak.all(np.isnan(array), axis=-1) & ~empty
+                    array = ak.nan_to_none(array)
+                result = getattr(ak, name)(array, axis=-1, mask_identity=False)
+                result = _choose(ak, empty, number(0), result)
+                if all_nan is None:
+                    return result
+                return _choose(ak, all_nan, number(math.nan), result)
             shape = np.shape(array)
             if fills_empty and shape and shape[-1] == 0:
                 return np.zeros(shape[:-1], dtype=getattr(array, "dtype", None))
@@ -424,6 +435,17 @@ def _numpy_tables() -> tuple[
         for name, value in constants.items()
     }
     return operators, functions, constants
+
+
+def _choose(ak: ModuleType, condition: Any, value: Any, otherwise: Any) -> Any:
+    """`value` where `condition` holds, else `otherwise`, per entry.
+
+    A reduction of a 1-D awkward array is a single NumPy value rather than an
+    array, which ak.where does not accept.
+    """
+    if isinstance(condition, ak.Array):
+        return ak.where(condition, value, otherwise)
+    return value if condition else otherwise
 
 
 def _literal(value: float) -> Any:
