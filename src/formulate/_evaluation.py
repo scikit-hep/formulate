@@ -619,6 +619,18 @@ def _evaluate_numexpr(ast: "AST", variables: Any) -> Any:
                     f"instead of each entry. Use engine='numpy'."
                 )
                 raise ValueError(msg)
+            # Read by plain NumExpr, which has no missing values to skip, as
+            # the NumPy engine does.
+            if (ak := _awkward(value)) is not None:
+                try:
+                    values[name] = ak.to_numpy(value, allow_missing=False)
+                except ValueError as err:
+                    msg = (
+                        f"The NumExpr engine cannot reduce '{name}', which has "
+                        f"missing values: NumExpr has no way to skip them. Use "
+                        f"engine='numpy'."
+                    )
+                    raise ValueError(msg) from err
     # The names `to_numexpr` wrote: a ROOT `branch.leaf` is hex-encoded, since
     # NumExpr cannot read a name with a dot in it.
     local_dict = {
@@ -637,7 +649,10 @@ def _evaluate_numexpr(ast: "AST", variables: Any) -> Any:
             if (ak := _awkward(value)) is not None:
                 evaluate = ak.numexpr.evaluate
                 break
+    cast = None
     try:
+        if reduction is not None:
+            source, local_dict, cast = _reduce_integers(source, reduction, local_dict)
         # An empty global_dict stops NumExpr from looking for anything in the
         # caller's frame; every name it needs is in local_dict.
         result = evaluate(source, local_dict=local_dict, global_dict={})
@@ -660,5 +675,47 @@ def _evaluate_numexpr(ast: "AST", variables: Any) -> Any:
     # NumExpr reduces an empty array to an empty array, rather than to the
     # value the NumPy engine gives, which is ROOT's for an empty entry.
     if reduction is not None and result.shape == (0,):
-        return np.asarray(1 if reduction == "prod" else 0, dtype=result.dtype)
-    return result
+        result = np.asarray(1 if reduction == "prod" else 0, dtype=result.dtype)
+    return result if cast is None else result.astype(cast)
+
+
+def _reduce_integers(
+    source: str, reduction: str, local_dict: dict[str, Any]
+) -> tuple[str, dict[str, Any], Any]:
+    """Make NumExpr reduce booleans and int32s as the NumPy engine does.
+
+    NumExpr has no reductions of booleans at all, so ``sum(x > 1)``, which is
+    ROOT's way of counting, would raise; its ``min`` and ``max`` of an int32
+    raise SystemError; and its ``sum`` and ``prod`` of an int32 are int32s,
+    which overflow, where NumPy's are int64s. So a boolean or int32 argument
+    is made an int64 within the expression, by an int64 1 passed alongside
+    the variables, since NumExpr has no conversions and no way to write an
+    int64 literal that small. The result of ``min`` or ``max`` is converted
+    back, to the argument's own type, as NumPy keeps it.
+
+    Returns the source and the variables to evaluate it with, and the type to
+    convert the result to, if any. What type the argument has is found by
+    evaluating it on no entries at all.
+    """
+    ne = extras.numexpr()
+    np = extras.numpy()
+    # `to_numexpr` writes a call as the function's name, then its argument in
+    # parentheses.
+    argument = source[len(reduction) + 1 : -1]
+    empty = {
+        name: np.asarray(value)[:0] if np.ndim(value) else value
+        for name, value in local_dict.items()
+    }
+    dtype = ne.evaluate(argument, local_dict=empty, global_dict={}).dtype
+    if dtype not in (np.bool_, np.int32):
+        return source, local_dict, None
+    one = "_one"
+    while one in local_dict:
+        one = f"_{one}"
+    integral = {
+        np.bool_: f"where({argument}, {one}, 0)",
+        np.int32: f"(({argument}) * {one})",
+    }
+    cast = dtype if reduction in {"min", "max"} else None
+    source = f"{reduction}({integral[dtype.type]})"
+    return source, {**local_dict, one: np.int64(1)}, cast

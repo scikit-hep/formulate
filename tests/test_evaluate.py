@@ -280,8 +280,22 @@ AGREE_ON_REAL_NUMBERS = [
     "abs(x)",
     "floor(x)",
     "ceil(x)",
+    "sum(x)",
+    "prod(x + 1)",
+    "min(x)",
+    "max(x)",
 ]
-AGREE_ON_BOOLEANS = ["x", "x == 1", "x & x", "~x", "where(x, 1.5, 0.5)"]
+AGREE_ON_BOOLEANS = [
+    "x",
+    "x == 1",
+    "x & x",
+    "~x",
+    "where(x, 1.5, 0.5)",
+    "sum(x)",
+    "prod(x)",
+    "min(x)",
+    "max(x)",
+]
 AGREE_ON_COMPLEX_NUMBERS = ["x", "x + 0", "x * 2", "-x", "x * 0.5", "sqrt(x)", "exp(x)"]
 
 
@@ -1081,6 +1095,66 @@ def test_engines_agree_on_empty_reductions(function):
     result = numexpr_engine(f"{function}(x)", data)
     assert result.shape == ()
     assert result == expected
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("sum(b)", 2),
+        ("prod(b)", 0),
+        ("sum(x > 1)", 2),
+        ("prod(x > 0)", 1),
+        ("sum((x > 1) & b)", 1),
+        ("min(b)", False),
+        ("max(x > 1)", True),
+    ],
+)
+def test_booleans_are_counted_by_either_engine(expression, expected, engine):
+    """`Sum$(cut)` is ROOT's way of counting; NumExpr alone has no reductions
+    of booleans."""
+    data = {"b": np.array([True, False, True]), "x": np.array([0.5, 1.5, 2.5])}
+    result = formulate.evaluate(expression, data, engine=engine)
+    assert result == expected
+    assert result.dtype == (bool if isinstance(expected, bool) else np.int64)
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+def test_int32_reductions_do_not_overflow(engine):
+    """NumExpr's own sum of an int32 is an int32, and its min and max of one
+    raise SystemError."""
+    n = np.array([2**30] * 4 + [-5], dtype=np.int32)
+    total = formulate.evaluate("sum(n)", {"n": n}, engine=engine)
+    assert total == 2**32 - 5
+    assert total.dtype == np.int64
+    for function, expected in (("min", -5), ("max", 2**30)):
+        result = formulate.evaluate(f"{function}(n * 1)", {"n": n}, engine=engine)
+        assert result == expected
+        assert result.dtype == np.int32
+
+
+@pytest.mark.parametrize("function", sorted(_evaluation.REDUCTIONS))
+def test_engines_agree_on_empty_boolean_reductions(function):
+    data = {"b": np.array([], dtype=bool)}
+    expected = numpy_engine(f"{function}(b)", data)
+    result = numexpr_engine(f"{function}(b)", data)
+    assert result.dtype == expected.dtype
+    assert result == expected
+
+
+def test_numexpr_engine_reduces_a_variable_named_like_its_helper():
+    data = {"_one": np.array([True, True]), "__one": np.array([1, 2], np.int32)}
+    assert numexpr_engine("sum(_one & (__one > 0))", data) == 2
+
+
+def test_numexpr_engine_refuses_to_reduce_missing_values():
+    """It has no way to skip them, as the NumPy engine does."""
+    data = {"x": ak.Array([1.0, None, 3.0])}
+    assert numpy_engine("sum(x)", data) == 4.0
+    with pytest.raises(ValueError, match=r"missing values.*engine='numpy'"):
+        numexpr_engine("sum(x)", data)
+    present = {"x": ak.Array([1.0, None, 3.0])[[0, 2]]}
+    assert numexpr_engine("sum(x)", present) == 4.0
 
 
 def test_numexpr_engine_explains_a_too_deeply_nested_expression():
