@@ -90,7 +90,10 @@ Pipeline, in order:
    `"numpy"` engine first calls every node's `_evaluator` over `ast._walk()`, which validates
    the whole tree (support, `ARITIES`, index literals) before any array work, then `fold`s
    with the builders, which only apply the operation. Its operator/function tables are built
-   lazily in `_numpy_tables` so importing formulate never imports NumPy. The `"numexpr"`
+   lazily in `_numpy_tables` so importing formulate never imports NumPy. Both engines compute
+   in NumExpr's types: the NumPy engine converts its inputs first (`_widen`), types literals
+   as NumExpr does (`_literal`), and gives float64 for integers in the `FLOATING` functions;
+   `tests/test_evaluate.py` checks the engines agree on result dtypes. The `"numexpr"`
    engine renders `to_numexpr()` and calls NumExpr (or `ak.numexpr.evaluate` for awkward
    input), with its own pre-checks for what NumExpr gets wrong. Engine-specific semantics
    (booleans in arithmetic, empty `Min$`, per-entry reductions) and the places the engines
@@ -106,7 +109,9 @@ Two invariants worth knowing before editing:
 
 - **The AST is canonical, not any backend's dialect.** Node operator/function strings
   (`"add"`, `"inv"`, `"tmath_min"`) are internal identifiers. Never leak a backend spelling
-  into the AST or into `toast.py`.
+  into the AST or into `toast.py`. The one record of how something was written is
+  `Symbol.bare_name`, the identifier a constant was written as if it was a bare name, which
+  evaluation uses only to refuse a variable of that name; no rendering reads it.
 - **Serialization is fully parenthesized and deterministic**, which makes the serialized string
   a canonical form. Most tests exploit this: they parse two spellings and assert the output
   strings are identical, rather than evaluating numerically. Changing the parenthesization

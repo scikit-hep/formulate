@@ -157,8 +157,8 @@ with a decimal point, or a named constant such as ``pi``, is a ``float64``, so
 ``x * 0.5`` is ``float64`` even for a ``float32`` ``x``. An integer is an
 ``int32``, or an ``int64`` if it does not fit in one, so it leaves the type of
 an array alone (``x * 2`` stays ``float32``). From there, NumPy's rules
-combine the types, which agree with NumExpr's except where noted in
-:ref:`issues-engine-types`.
+combine the types, which agree with NumExpr's except where noted under
+:ref:`type differences between the engines <issues-engine-types>`.
 
 A bare name the expression reads as a constant, such as ``pi`` or ``tau``,
 cannot also be a variable: if ``variables`` has a value under that name,
