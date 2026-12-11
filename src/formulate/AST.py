@@ -6,8 +6,11 @@
 :class:`AST`. Its node types (:class:`Literal`, :class:`Symbol`,
 :class:`UnaryOperator`, :class:`BinaryOperator`, :class:`Matrix` and
 :class:`Call`) are frozen dataclasses that hold *canonical* names rather than
-any one language's spelling: the ROOT ``&&``, the NumExpr ``&`` and the Python
-``&`` all parse to ``BinaryOperator(operator="and", ...)``.
+any one language's spelling: ``TMath::ATan2`` and ``arctan2`` both parse to
+``Call(function="arctan2", ...)``. Where two languages spell *different*
+operations alike, the tree keeps them apart: ROOT's logical ``&&`` parses to
+``BinaryOperator(operator="and", ...)`` and NumExpr's bitwise ``&`` to
+``BinaryOperator(operator="bitand", ...)``.
 
 Rendering that tree back out is the job of :meth:`AST.to_root`,
 :meth:`AST.to_numexpr` and :meth:`AST.to_python`. Each looks its node up in the
@@ -31,6 +34,7 @@ from .identifiers import (
     NUMEXPR_CONSTANTS,
     NUMEXPR_FUNCTIONS,
     NUMEXPR_OPERATOR_SYMBOLS,
+    PYTHON_BINARY_FUNCTIONS,
     PYTHON_CONSTANTS,
     PYTHON_FUNCTIONS,
     PYTHON_OPERATOR_SYMBOLS,
@@ -50,9 +54,10 @@ class _Backend:
     function_prefix: str = ""
     pow_as_operator: bool = False
     unparenthesized_ops: frozenset[str] = frozenset()
-    # Unary operators written as a function call instead of a symbol, mapped to
-    # the function name. Takes precedence over operator_symbols.
+    # Operators written as a function call instead of a symbol, mapped to the
+    # function name. Take precedence over operator_symbols.
     unary_functions: dict[str, str] = field(default_factory=dict)
+    binary_functions: dict[str, str] = field(default_factory=dict)
     index_format: str | None = (
         "python"  # None = forbidden, "root" = [x][y], "python" = [x,y]
     )
@@ -88,6 +93,7 @@ _PYTHON = _Backend(
     function_prefix="np.",
     unparenthesized_ops=frozenset({","}),
     unary_functions=PYTHON_UNARY_FUNCTIONS,
+    binary_functions=PYTHON_BINARY_FUNCTIONS,
 )
 
 
@@ -217,7 +223,8 @@ class AST(metaclass=ABCMeta):
         """Render the expression as a ROOT ``TTreeFormula`` string.
 
         :raises ValueError: if the expression uses a construct ROOT has no
-            equivalent for, such as ``^`` used as XOR or NumExpr's ``where``.
+            equivalent for, such as ``^`` used as XOR, the bitwise ``~``, or
+            NumExpr's ``where``.
 
         .. code-block:: pycon
 
@@ -358,8 +365,9 @@ class UnaryOperator(AST):
     """An operation with a single operand.
 
     ``operator`` is one of the canonical names in
-    :data:`formulate.identifiers.UNARY_OPERATORS`: ``"pos"``, ``"neg"``, or
-    ``"inv"`` for the logical NOT written ``!`` in ROOT and ``~`` in NumExpr.
+    :data:`formulate.identifiers.UNARY_OPERATORS`: ``"pos"``, ``"neg"``,
+    ``"inv"`` for ROOT's logical NOT ``!``, or ``"bitnot"`` for NumExpr's
+    bitwise inversion ``~``.
     """
 
     operator: str
@@ -388,7 +396,7 @@ class BinaryOperator(AST):
 
     ``operator`` is one of the canonical names in
     :data:`formulate.identifiers.BINARY_OPERATORS` — ``"add"``, ``"lt"``,
-    ``"and"`` and so on — never a backend's spelling of it.
+    ``"and"``, ``"bitand"`` and so on — never a backend's spelling of it.
     """
 
     operator: str
@@ -402,6 +410,9 @@ class BinaryOperator(AST):
         return f"{self.operator}({parts[0]}, {parts[1]})"
 
     def _serializer(self, backend: _Backend) -> Callable[..., str]:
+        if (function := backend.binary_functions.get(self.operator)) is not None:
+            name = f"{backend.function_prefix}{function}"
+            return lambda left, right: f"{name}({left}, {right})"
         symbol = backend.operator_symbols.get(self.operator)
         if symbol is None:
             msg = f'Operator "{self.operator}" is not supported in {backend.name}.'

@@ -29,14 +29,18 @@ NUMEXPR_TO_ROOT = [
     ("+5.0", "(+5.0)"),
     ("-5.0", "(-5.0)"),
     ("2.0 - -6", "(2.0 - (-6))"),
-    # Logical operators are doubled in ROOT
-    ("a&b", "(a && b)"),
-    ("a|b", "(a || b)"),
-    ("~bool", "(!bool)"),
-    ("a|b|c", "((a || b) || c)"),
-    ("a&b&c", "((a && b) && c)"),
-    ("a|b|c|d", "(((a || b) || c) || d)"),
-    ("a&b&c&d", "(((a && b) && c) && d)"),
+    # NumExpr's & and | are bitwise, and so are ROOT's: they are *not* ROOT's
+    # logical && and ||, which disagree with them on integers
+    ("a&b", "(a & b)"),
+    ("a|b", "(a | b)"),
+    ("a|b|c", "((a | b) | c)"),
+    ("a&b&c", "((a & b) & c)"),
+    ("a|b|c|d", "(((a | b) | c) | d)"),
+    ("a&b&c&d", "(((a & b) & c) & d)"),
+    ("(flags & 4) != 0", "((flags & 4) != 0)"),
+    # NumExpr's & binds tighter than a comparison, so the parentheses ROOT
+    # needs to read it the same way appear in the output
+    ("flags & 4 != 0", "((flags & 4) != 0)"),
     # Functions are namespaced
     ("sqrt(4)", "TMath::Sqrt(4)"),
     ("arctan2(a, b)", "TMath::ATan2(a, b)"),
@@ -47,7 +51,7 @@ NUMEXPR_TO_ROOT = [
     ("a/b/c/d", "(((a / b) / c) / d)"),
     ("a**b**c**d", "(a ** (b ** (c ** d)))"),
     # Mixed precedence
-    ("(~a**b)*23/(var|45)", "(((!(a ** b)) * 23) / (var || 45))"),
+    ("(-a**b)*23/(var|45)", "(((-(a ** b)) * 23) / (var | 45))"),
 ]
 
 # (ROOT source, expected ROOT serialization)
@@ -57,6 +61,11 @@ ROOT_ROUND_TRIPS = [
     ("!bool", "(!bool)"),
     ("a&&b&&c", "((a && b) && c)"),
     ("a||b||c", "((a || b) || c)"),
+    # ROOT also has the bitwise & and |, which bind looser than a comparison
+    ("a&4", "(a & 4)"),
+    ("a|4", "(a | 4)"),
+    ("a&4==4", "(a & (4 == 4))"),
+    ("a&4||b|1", "((a & 4) || (b | 1))"),
     ("a**2.0", "(a ** 2.0)"),
     # ROOT spells power as ^; it normalizes to **
     ("a^2.0", "(a ** 2.0)"),
@@ -89,6 +98,14 @@ def test_root_to_root(source, expected):
 def test_to_root_is_idempotent(expected):
     """Serialized output must re-parse to itself, so it is a stable canonical form."""
     assert formulate.from_root(expected).to_root() == expected
+
+
+@pytest.mark.parametrize("source", ["~bool", "~flags & 4", "(~a**b)*23/(var|45)"])
+def test_bitwise_not_has_no_root_equivalent(source):
+    """TTreeFormula has no '~', and ROOT's '!' is a logical NOT: on integers
+    '!5' is 0 where '~5' is -6, so translating one to the other is refused."""
+    with pytest.raises(ValueError, match='"bitnot" is not supported in ROOT'):
+        formulate.from_numexpr(source).to_root()
 
 
 def test_xor_has_no_root_equivalent():

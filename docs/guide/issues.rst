@@ -8,8 +8,9 @@ Common Issues
 
 ``a % b`` is valid in both languages, and formulate converts it in either
 direction without complaint. The two engines do not compute the same thing,
-however, so this is the one conversion that can silently change the meaning of
-an expression.
+however, so this conversion can silently change the meaning of an expression.
+It is one of two documented exceptions to formulate's rule of raising rather
+than approximating; the other is :ref:`issues-logical-bitwise`.
 
 ROOT's ``TTreeFormula`` truncates both operands to integers and then applies
 C's ``%``, whose result takes the sign of the *dividend*. numexpr (and NumPy)
@@ -66,9 +67,10 @@ integer-only, and will refuse to compile it against floating-point branches.
 Constructs with no equivalent raise rather than approximating
 ---------------------------------------------------------------------------
 
-``%`` above is the exception. Everything else that cannot be expressed in the
-target language raises ``ValueError`` instead of producing something subtly
-different:
+``%`` above is one exception, and ROOT's logical operators in numexpr (see
+:ref:`issues-logical-bitwise`) are the other. Everything else that cannot be
+expressed in the target language raises ``ValueError`` instead of producing
+something subtly different:
 
 .. code-block:: pycon
 
@@ -79,7 +81,7 @@ different:
    >>> formulate.from_numexpr("where(a, b, c)").to_root()
    ValueError: Function "where" is not supported in ROOT.
 
-Two that are easy to trip over:
+Some that are easy to trip over:
 
 * ``TMath::Min(a, b)`` and ``TMath::Max(a, b)`` are element-wise, whereas
   numexpr's ``min`` and ``max`` reduce a single array. They convert to
@@ -118,25 +120,90 @@ things is worth knowing about when reading a converted expression:
 ROOT has no XOR operator at all, since it spells exponentiation with ``^``, so
 a numexpr expression using XOR cannot be converted.
 
-.. _issues-logical-binding:
+.. _issues-logical-bitwise:
 
-Logical operators bind differently in the two languages
+Logical and bitwise operators are different operations
 ---------------------------------------------------------------------------
 
-ROOT's ``&&`` and ``||`` are logical operators and bind *looser* than a
-comparison, as in C. numexpr's ``&`` and ``|`` are bitwise and bind *tighter*
-than a comparison, as in Python. Each parser follows its own language, so the
-same-looking expression is grouped differently:
+ROOT's ``&&``, ``||`` and ``!`` are logical: any nonzero number counts as true.
+numexpr's ``&``, ``|`` and ``~`` are NumPy's bitwise operators, which happen to
+be logical on booleans but are bitwise on integers (and are not defined on
+floats at all). formulate parses the two families to different operators and
+converts each to its own kind, so a bit mask survives conversion:
 
-.. code-block:: pycon
+.. jupyter-execute::
 
-   >>> formulate.from_root("a && b < c").to_root()
-   '(a && (b < c))'
-   >>> formulate.from_numexpr("a & b < c").to_numexpr()
-   '((a & b) < c)'
+   import formulate
 
-This is why ``a < b & c < d`` is rejected in numexpr: ``&`` binds tighter, so
-it parses as the chained comparison ``a < (b & c) < d``, which is not
+   print(formulate.from_numexpr("(flags & 4) != 0").to_root())
+
+Writing that ``&`` as ROOT's ``&&`` would only test whether ``flags`` is
+nonzero, selecting every nonzero value rather than those with bit 2 set. ROOT's
+``TTreeFormula`` has a bitwise ``&`` and ``|`` of its own, so the conversion is
+exact, with two limitations:
+
+* ROOT has **no bitwise NOT**. ``~flags`` cannot be converted, and raises
+  rather than becoming ``!flags``, which is ``0`` for every nonzero value:
+
+  .. jupyter-execute::
+
+     try:
+         formulate.from_numexpr("~flags").to_root()
+     except ValueError as error:
+         print(error)
+
+* ``TTreeFormula`` converts the operands of ``&`` and ``|`` to unsigned 64-bit
+  integers before combining them, so it agrees with numexpr only on
+  **non-negative** integers. Fractional operands are truncated, where numexpr
+  rejects them; negative operands give platform-dependent results.
+
+**The other direction is the second documented exception to "no approximations".**
+numexpr has no logical operators, so ROOT's ``&&``, ``||`` and ``!`` are
+written with numexpr's ``&``, ``|`` and ``~``. This is exact on booleans, which
+is what ``&&`` and ``||`` almost always combine:
+
+.. jupyter-execute::
+
+   print(formulate.from_root("(pt > 20) && !(abs(eta) > 2.4)").to_numexpr())
+
+On numbers, however, the two disagree. ROOT's ``n && 4`` is ``1`` whenever
+``n`` is nonzero, while numexpr's ``n & 4`` is a bit mask, and ROOT's ``!n`` is
+``0`` or ``1`` while numexpr's ``~n`` is ``-n - 1``. formulate cannot tell from
+the expression what type a variable will have at evaluation time, and refusing
+every ``&&`` would make the most common ROOT cuts unconvertible, so it converts
+them and leaves this to you: if a ROOT expression applies a logical operator
+directly to a number, compare it with zero first (``(n != 0) && (m != 0)``),
+which converts exactly.
+
+The same applies to a round trip. Once converted, the operator *is* numexpr's
+bitwise one, so ROOT → numexpr → ROOT turns ``a && b`` into ``a & b`` (the same
+value on booleans), and cannot bring ``!a`` back at all.
+
+``to_python()`` is not affected: NumPy has logical functions, so ROOT's
+``&&``, ``||`` and ``!`` render as ``np.logical_and``, ``np.logical_or`` and
+``np.logical_not``, which are exact for every type.
+
+.. _issues-logical-binding:
+
+``&`` and ``|`` bind differently in the two languages
+---------------------------------------------------------------------------
+
+numexpr's ``&`` and ``|`` bind *tighter* than a comparison, as in Python.
+ROOT's ``&`` and ``|`` bind *looser*, as in C++, and its logical ``&&`` and
+``||`` looser still. Each parser follows its own language, so the same-looking
+expression is grouped differently:
+
+.. jupyter-execute::
+
+   print(formulate.from_numexpr("flags & 4 == 4").to_numexpr())
+   print(formulate.from_root("flags & 4 == 4").to_root())
+   print(formulate.from_root("a && b < c").to_root())
+
+Output is fully parenthesized, so a converted expression keeps the grouping of
+the language it was read from.
+
+This is also why ``a < b & c < d`` is rejected in numexpr: ``&`` binds tighter,
+so it parses as the chained comparison ``a < (b & c) < d``, which is not
 supported. Write ``(a < b) & (c < d)`` instead.
 
 .. _issues-constants-round-trip:
