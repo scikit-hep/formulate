@@ -40,6 +40,10 @@ DATA = {"x": X, "y": Y, "n": N}
 # Ragged: three entries, the middle one empty.
 V = ak.Array([[1.0, 2.0, 3.0], [], [4.0, 5.0]])
 S = np.array([7.0, 7.0, 7.0])
+# Doubly jagged, as a vector<vector<double>> branch.
+NESTED_VALUES = ak.Array(
+    [[[1.0, 2.0], [3.0]], [], [[], [4.0]], [[5.0, 6.0, 7.0], [8.0]]]
+)
 
 
 def numpy_engine(expression, variables=DATA, syntax="numexpr"):
@@ -197,18 +201,59 @@ def test_numexpr_engine_supports_only_what_numexpr_can_spell():
         numexpr_engine("m[0]", {"m": np.ones((2, 2))}, syntax="root")
 
 
-@pytest.mark.parametrize(
-    "value",
-    [np.ones((2, 3)), V, ak.Array([[[1.0], []], []])],
-    ids=["rectangular", "jagged", "nested"],
-)
-def test_numexpr_engine_refuses_to_reduce_more_than_one_dimension(value):
-    with pytest.raises(ValueError, match="cannot reduce 'v'"):
-        numexpr_engine("sum(v)", {"v": value})
+REDUCED = {
+    "flat": np.array([1.5, -2.0, 4.0]),
+    "rectangular": np.arange(6.0).reshape(2, 3) - 2,
+    "fixed-size": np.arange(24, dtype=np.int32).reshape(4, 2, 3),
+    "jagged": V,
+    "nested": NESTED_VALUES,
+    "option": ak.Array([[1.0, None, 3.0], None, [], [None]]),
+    "flat-option": ak.Array([1.0, None, 3.0]),
+    "integer": ak.Array([[1, 2], [], [3]]),
+}
+
+
+@pytest.mark.parametrize("function", sorted(_evaluation.REDUCTIONS))
+@pytest.mark.parametrize("value", REDUCED.values(), ids=REDUCED.keys())
+@pytest.mark.parametrize("argument", ["v", "v * 2", "v > 1"])
+def test_engines_agree_on_reductions(argument, value, function):
+    """NumExpr computes the argument, and the NumPy engine's reduction reduces
+    it per entry, whatever the input's shape and missing values."""
+    expression = f"{function}({argument})"
+    expected = numpy_engine(expression, {"v": value})
+    result = numexpr_engine(expression, {"v": value})
+    assert type(result) is type(expected)
+    if isinstance(expected, ak.Array):
+        assert ak.type(result) == ak.type(expected)
+        assert result.to_list() == expected.to_list()
+    else:
+        assert result.dtype == expected.dtype
+        np.testing.assert_array_equal(result, expected)
 
 
 def test_numexpr_engine_reduces_one_dimension():
     assert numexpr_engine("sum(x * 2)") == (X * 2).sum()
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("sum(1.0)", 1.0),
+        ("sum(pi)", math.pi),
+        ("min(2.5)", 2.5),
+        ("prod(1.5)", 1.5),
+        ("sum(1)", 1),
+        ("max(true)", True),
+        ("sum(true)", 1),
+    ],
+)
+def test_engines_agree_on_reductions_of_constants(expression, expected):
+    """NumExpr alone reduces a constant float as if it had two entries."""
+    result = numexpr_engine(expression)
+    reference = numpy_engine(expression)
+    assert result.shape == reference.shape == ()
+    assert result.dtype == reference.dtype
+    assert result == reference == expected
 
 
 # --- Dtypes and result types ---
@@ -633,15 +678,9 @@ def test_numexpr_engine_keeps_the_array_library():
     )
 
 
-def test_numexpr_engine_reduces_a_flat_awkward_array():
-    """awkward's wrapper cannot reduce, so this goes to NumExpr directly."""
-    result = formulate.evaluate("sum(x)", {"x": ak.Array([1.0, 2.0])}, engine="numexpr")
-    assert result == 3.0
-
-
 # A vector<vector<double>> branch. ROOT reduces everything in an entry, as
 # test_constants.py checks against TTreeFormula.
-NESTED = ak.Array([[[1.0, 2.0], [3.0]], [], [[], [4.0]], [[5.0, 6.0, 7.0], [8.0]]])
+NESTED = NESTED_VALUES
 
 NESTED_CASES = [
     ("Sum$(w)", [6.0, 0.0, 4.0, 26.0]),
@@ -1140,21 +1179,6 @@ def test_engines_agree_on_empty_boolean_reductions(function):
     result = numexpr_engine(f"{function}(b)", data)
     assert result.dtype == expected.dtype
     assert result == expected
-
-
-def test_numexpr_engine_reduces_a_variable_named_like_its_helper():
-    data = {"_one": np.array([True, True]), "__one": np.array([1, 2], np.int32)}
-    assert numexpr_engine("sum(_one & (__one > 0))", data) == 2
-
-
-def test_numexpr_engine_refuses_to_reduce_missing_values():
-    """It has no way to skip them, as the NumPy engine does."""
-    data = {"x": ak.Array([1.0, None, 3.0])}
-    assert numpy_engine("sum(x)", data) == 4.0
-    with pytest.raises(ValueError, match=r"missing values.*engine='numpy'"):
-        numexpr_engine("sum(x)", data)
-    present = {"x": ak.Array([1.0, None, 3.0])[[0, 2]]}
-    assert numexpr_engine("sum(x)", present) == 4.0
 
 
 def test_numexpr_engine_explains_a_too_deeply_nested_expression():

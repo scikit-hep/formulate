@@ -491,10 +491,15 @@ def as_instances(result) -> list[list[float]]:
     return instances
 
 
-# The element-wise expressions above that the NumExpr engine can also run:
-# it has no indexing or per-entry reductions, and its operators are NumExpr's
-# own, which are bitwise on integers and refuse negative integer powers.
+# The expressions above that the NumExpr engine can also run: it has no
+# indexing or Length$, can reduce only as the outermost operation, and its
+# operators are NumExpr's own, which are bitwise on integers, refuse negative
+# integer powers and add booleans as a logical OR.
 NUMEXPR_JAGGED_EXPRESSIONS = [
+    "Sum$(v)",
+    "Min$(v)",
+    "Max$(v)",
+    "Sum$(v > 2)",
     "s + v",
     "v * s",
     "TMath::Sqrt(v)",
@@ -591,8 +596,24 @@ NESTED_EXPRESSIONS = [
 ]
 
 
-@pytest.mark.parametrize("expr", NESTED_EXPRESSIONS)
-def test_evaluate_matches_ttreeformula_on_nested_branches(expr, nested_tree):
+# Those the NumExpr engine can also run; see NUMEXPR_JAGGED_EXPRESSIONS.
+NUMEXPR_NESTED_EXPRESSIONS = [
+    "Sum$(w)",
+    "Min$(w)",
+    "Max$(w)",
+    "Sum$(w > 2)",
+    "Sum$(f)",
+    "Min$(f)",
+    "Max$(f)",
+]
+
+
+@pytest.mark.parametrize(
+    ("expr", "engine"),
+    [(expr, "numpy") for expr in NESTED_EXPRESSIONS]
+    + [(expr, "numexpr") for expr in NUMEXPR_NESTED_EXPRESSIONS],
+)
+def test_evaluate_matches_ttreeformula_on_nested_branches(expr, engine, nested_tree):
     # Filled as the tree is: position p of entry e holds 10 * e + p.
     positions = np.arange(math.prod(FIXED_SHAPE), dtype=np.float64)
     tens = 10.0 * np.arange(len(NESTED_ENTRIES))[:, np.newaxis]
@@ -601,7 +622,7 @@ def test_evaluate_matches_ttreeformula_on_nested_branches(expr, nested_tree):
         "f": (tens + positions).reshape(len(NESTED_ENTRIES), *FIXED_SHAPE),
     }
     expected = ttree_instances(nested_tree, expr)
-    got = as_instances(formulate.evaluate(expr, data, syntax="root"))
+    got = as_instances(formulate.evaluate(expr, data, syntax="root", engine=engine))
     assert got == expected
 
 

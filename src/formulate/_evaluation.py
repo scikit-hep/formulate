@@ -588,13 +588,15 @@ def _evaluate_numpy(ast: "AST", variables: Any) -> Any:
 
 def _evaluate_numexpr(ast: "AST", variables: Any) -> Any:
     ne = extras.numexpr()
-    np = extras.numpy()
     # Imported here because the AST module imports this one.
     from .AST import Call  # noqa: PLC0415
 
     source = ast.to_numexpr()
-    # NumExpr can only reduce as the final step, so the one reduction it
-    # allows is the root of the expression, and every variable is inside it.
+    # NumExpr computes the argument of a reduction, and the NumPy engine's own
+    # reduction reduces it, per entry: NumExpr's reductions would reduce the
+    # whole array, and get booleans, int32s and constants wrong. Nothing is
+    # computed after the reduction, so it has to be the outermost operation,
+    # and every variable is inside it.
     reduction = (
         ast.function if isinstance(ast, Call) and ast.function in REDUCTIONS else None
     )
@@ -609,33 +611,13 @@ def _evaluate_numexpr(ast: "AST", variables: Any) -> Any:
                 f"only as its last step. Use engine='numpy'."
             )
             raise ValueError(msg)
+    if reduction is not None:
+        # `to_numexpr` writes a call as the function's name, then its argument
+        # in parentheses.
+        source = source[len(reduction) + 1 : -1]
     values = _bind(ast, variables)
     _check_constants(ast, variables)
     _check_dtypes(values)
-    if reduction is not None:
-        for name, value in values.items():
-            # np.ndim would try, and fail, to make a jagged awkward array
-            # rectangular; awkward knows its own depth.
-            ndim = value.ndim if _awkward(value) is not None else np.ndim(value)
-            if ndim > 1:
-                msg = (
-                    f"The NumExpr engine cannot reduce '{name}', which has more "
-                    f"than one dimension: NumExpr would reduce the whole array "
-                    f"instead of each entry. Use engine='numpy'."
-                )
-                raise ValueError(msg)
-            # Read by plain NumExpr, which has no missing values to skip, as
-            # the NumPy engine does.
-            if (ak := _awkward(value)) is not None:
-                try:
-                    values[name] = ak.to_numpy(value, allow_missing=False)
-                except ValueError as err:
-                    msg = (
-                        f"The NumExpr engine cannot reduce '{name}', which has "
-                        f"missing values: NumExpr has no way to skip them. Use "
-                        f"engine='numpy'."
-                    )
-                    raise ValueError(msg) from err
     # The names `to_numexpr` wrote: a ROOT `branch.leaf` is hex-encoded, since
     # NumExpr cannot read a name with a dot in it.
     local_dict = {
@@ -644,20 +626,13 @@ def _evaluate_numexpr(ast: "AST", variables: Any) -> Any:
     }
     # NumExpr itself only reads arrays NumPy can make rectangular, so awkward
     # input goes through awkward's wrapper around it, which runs NumExpr on the
-    # flat contents and broadcasts per entry, as the NumPy engine does. That
-    # wrapper cannot reduce, but nor does it need to: a reduction is only
-    # allowed above when every input is one-dimensional, and then plain NumExpr
-    # reads the awkward arrays as NumPy ones.
+    # flat contents and broadcasts per entry, as the NumPy engine does.
     evaluate = ne.evaluate
-    if reduction is None:
-        for value in values.values():
-            if (ak := _awkward(value)) is not None:
-                evaluate = ak.numexpr.evaluate
-                break
-    cast = None
+    for value in values.values():
+        if (ak := _awkward(value)) is not None:
+            evaluate = ak.numexpr.evaluate
+            break
     try:
-        if reduction is not None:
-            source, local_dict, cast = _reduce_integers(source, reduction, local_dict)
         # An empty global_dict stops NumExpr from looking for anything in the
         # caller's frame; every name it needs is in local_dict.
         result = evaluate(source, local_dict=local_dict, global_dict={})
@@ -677,50 +652,32 @@ def _evaluate_numexpr(ast: "AST", variables: Any) -> Any:
             f"Python's nesting limit. Use engine='numpy', which has none."
         )
         raise ValueError(msg) from err
-    # NumExpr reduces an empty array to an empty array, rather than to the
-    # value the NumPy engine gives, which is ROOT's for an empty entry.
-    if reduction is not None and result.shape == (0,):
-        result = np.asarray(1 if reduction == "prod" else 0, dtype=result.dtype)
-    return result if cast is None else result.astype(cast)
+    if evaluate is not ne.evaluate:
+        result = _canonical_dtypes(result)
+    if reduction is None:
+        return result
+    _, functions, _ = _numpy_tables()
+    with extras.numpy().errstate(divide="ignore", invalid="ignore"):
+        return _as_array(functions[reduction](result))
 
 
-def _reduce_integers(
-    source: str, reduction: str, local_dict: dict[str, Any]
-) -> tuple[str, dict[str, Any], Any]:
-    """Make NumExpr reduce booleans and int32s as the NumPy engine does.
+def _canonical_dtypes(array: Any) -> Any:
+    """An awkward array from NumExpr, with NumPy's own int64 for its int64s.
 
-    NumExpr has no reductions of booleans at all, so ``sum(x > 1)``, which is
-    ROOT's way of counting, would raise; its ``min`` and ``max`` of an int32
-    raise SystemError; and its ``sum`` and ``prod`` of an int32 are int32s,
-    which overflow, where NumPy's are int64s. So a boolean or int32 argument
-    is made an int64 within the expression, by an int64 1 passed alongside
-    the variables, since NumExpr has no conversions and no way to write an
-    int64 literal that small. The result of ``min`` or ``max`` is converted
-    back, to the argument's own type, as NumPy keeps it.
-
-    Returns the source and the variables to evaluate it with, and the type to
-    convert the result to, if any. What type the argument has is found by
-    evaluating it on no entries at all.
+    NumExpr makes its int64 results ``longlong``, the same type as NumPy's
+    int64 but a different class wherever that is ``long``, and awkward's
+    kernels, which look the class up, then have none for it: ``ak.sum`` raises
+    KeyError. Viewing the values as NumPy's own type copies nothing.
     """
-    ne = extras.numexpr()
+    ak = sys.modules["awkward"]
     np = extras.numpy()
-    # `to_numexpr` writes a call as the function's name, then its argument in
-    # parentheses.
-    argument = source[len(reduction) + 1 : -1]
-    empty = {
-        name: np.asarray(value)[:0] if np.ndim(value) else value
-        for name, value in local_dict.items()
-    }
-    dtype = ne.evaluate(argument, local_dict=empty, global_dict={}).dtype
-    if dtype not in (np.bool_, np.int32):
-        return source, local_dict, None
-    one = "_one"
-    while one in local_dict:
-        one = f"_{one}"
-    integral = {
-        np.bool_: f"where({argument}, {one}, 0)",
-        np.int32: f"(({argument}) * {one})",
-    }
-    cast = dtype if reduction in {"min", "max"} else None
-    source = f"{reduction}({integral[dtype.type]})"
-    return source, {**local_dict, one: np.int64(1)}, cast
+
+    def view(layout: Any, **_kwargs: Any) -> Any:
+        if not layout.is_numpy:
+            return None
+        dtype = np.dtype(layout.dtype.name)
+        if layout.dtype.type is dtype.type:
+            return None
+        return ak.contents.NumpyArray(layout.data.view(dtype))
+
+    return ak.transform(view, array)

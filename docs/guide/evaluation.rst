@@ -186,9 +186,9 @@ Engines
    allocating an array for every intermediate result. On large, flat arrays it
    is faster and uses less memory. It supports only what ``to_numexpr()`` can
    render, so no indexing, ``Length$`` or ``a:b``. NumExpr can only reduce as
-   the last step, so ``sum(x)`` is accepted but ``sum(x) + 1`` is not, and the
-   engine refuses reductions of an input with more than one dimension, because
-   NumExpr would reduce the whole array rather than each entry.
+   the last step, so ``sum(x)`` is accepted but ``sum(x) + 1`` is not. NumExpr
+   computes the argument of the reduction, and the reduction itself is the
+   default engine's, so it is per entry in either engine.
 
    Awkward arrays work here too, jagged ones included: they are passed to
    awkward's ``ak.numexpr.evaluate``, which runs NumExpr on the values and
@@ -320,7 +320,7 @@ raises ``ValueError`` without any array work having been done:
 
    try:
        pt = np.array([[50.0, 20.0], [40.0, 30.0]])
-       formulate.evaluate("Sum$(pt)", {"pt": pt}, syntax="root", engine="numexpr")
+       formulate.evaluate("Sum$(pt) > 60", {"pt": pt}, syntax="root", engine="numexpr")
    except ValueError as error:
        print(error)
 

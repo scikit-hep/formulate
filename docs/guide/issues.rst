@@ -119,7 +119,7 @@ The two evaluation engines do not accept or compute the same things
 **They support different expressions.** The ``"numexpr"`` engine evaluates
 what :meth:`~formulate.AST.AST.to_numexpr` renders, so anything that does not
 convert to NumExpr -- indexing, ``Length$``, ``a:b``, ``TMath::Min`` -- is
-refused, as are reductions of an array with more than one dimension. The
+refused. The
 ``"numpy"`` engine has no equivalent for the ROOT-only ``TMath`` functions or
 for NumExpr's ``contains``, which the ``"numexpr"`` engine does run. This is
 intended: each engine does what its library can do faithfully, and raises
@@ -129,27 +129,18 @@ intended: each engine does what its library can do faithfully, and raises
 reduction (``sum``, ``prod``, ``min``, ``max``, or ROOT's ``Sum$``, ``Min$`` and
 ``Max$``) has to be the outermost operation: ``sum(x * 2)`` works, while
 ``sum(x) + 1`` or ``Sum$(v) > 2`` raises ``ValueError`` and suggests the
-``"numpy"`` engine. A reduction of an empty array gives what the ``"numpy"``
-engine gives, 0, or 1 for ``prod``, even though NumExpr alone returns an empty
-array. NumExpr alone also has no reductions of booleans, and its own ``sum``
-of an ``int32`` overflows where NumPy's is an ``int64``; the ``"numexpr"``
-engine reduces both as the ``"numpy"`` engine does, so ``sum(x > 1)``
-counts in either. It cannot reduce an awkward array with missing values,
-though, which the ``"numpy"`` engine skips, and raises ``ValueError``
-instead:
+``"numpy"`` engine. NumExpr computes the reduction's argument, and the reduction
+itself is the ``"numpy"`` engine's, so it gives the same result from either
+engine: one value per entry of a 2-D, jagged or nested array, booleans counted,
+missing values skipped, and an empty array or entry reduced as ROOT reduces
+one:
 
 .. jupyter-execute::
 
    import awkward as ak
 
-   x = np.array([0.5, 1.5, 2.5])
-   print(formulate.evaluate("sum(x > 1)", {"x": x}, engine="numexpr"))
-   with_missing = {"x": ak.Array([1.0, None, 3.0])}
-   print(formulate.evaluate("sum(x)", with_missing))
-   try:
-       formulate.evaluate("sum(x)", with_missing, engine="numexpr")
-   except ValueError as error:
-       print("ValueError:", error)
+   v = ak.Array([[0.5, 1.5, 2.5], [], [3.0, None]])
+   print(formulate.evaluate("sum(v > 1)", {"v": v}, engine="numexpr"))
 
 **NumExpr limits how deeply an expression nests.** NumExpr compiles the
 expression with Python's own parser, which allows only so many nested
