@@ -8,7 +8,9 @@ This file provides guidance to agents when working with code in this repository.
 (output-only) plain Python/NumPy. Public API is `formulate.from_root(str)` /
 `formulate.from_numexpr(str)` returning an `AST`, then `.to_root()`, `.to_numexpr()`,
 `.to_python()`, or the `.variables` / `.named_constants` / `.unnamed_constants` properties.
-There is also a `formulate` CLI (`src/formulate/cli.py`).
+`formulate.evaluate(expression, variables, syntax=, engine=)` (and `AST.evaluate`) computes an
+expression on NumPy or awkward arrays instead of converting it. There is also a `formulate`
+CLI (`src/formulate/cli.py`).
 
 ## Commands
 
@@ -35,8 +37,9 @@ the `ty` hook, though (`ci.skip`), because that hook runs `uv check`, which need
 access pre-commit.ci does not allow. `.github/workflows/lint.yml` runs the full hook suite,
 `ty` included, and is the only CI that type-checks — it is not a duplicate of pre-commit.ci.
 
-`tests/test_constants.py` is the only file that evaluates expressions with the real engines.
-It imports `numexpr` at module scope — so `numexpr` is in the `test` group, not just `docs`,
+`tests/test_constants.py` is the only file that checks results against ROOT itself, and
+`tests/test_evaluate.py` evaluates with both of formulate's engines, NumExpr included.
+`test_constants.py` imports `numexpr` at module scope — so `numexpr` is in the `test` group, not just `docs`,
 or the suite cannot be collected at all — and `importorskip`s `ROOT`, which CI installs only
 on Linux/Python 3.11. So `--group test` runs everything except the ROOT half, which skips.
 
@@ -61,9 +64,9 @@ Pipeline, in order:
    that assembles the AST node from them.
 3. **`AST.py`** — six frozen dataclass node types (`Literal`, `Symbol`, `UnaryOperator`,
    `BinaryOperator`, `Matrix`, `Call`) plus a `_Backend` descriptor. A node type implements
-   exactly three things: `_children()`, `_format(*parts)` for `str()`, and
+   exactly four things: `_children()`, `_format(*parts)` for `str()`,
    `_serializer(backend)`, which returns the builder that joins its already-serialized
-   children. Every traversal lives on the base class and is iterative: `__str__` and
+   children, and `_evaluator(evaluator)`, the same for computing it (see 5). Every traversal lives on the base class and is iterative: `__str__` and
    `_to_backend` are both `_traversal.fold` calls, and `_walk` backs `variables` /
    `named_constants` / `unnamed_constants`. Nothing here recurses, so depth is bounded by
    memory, not by the stack. **Nodes are deliberately not comparable or hashable**: `__eq__`
@@ -83,8 +86,18 @@ Pipeline, in order:
    canonical name sets; `ROOT_*`/`NUMEXPR_*`/`PYTHON_*` map canonical names to each backend's
    spelling. A name absent from a backend's table is how "unsupported" is expressed — the
    serializer raises `ValueError` on the `None` lookup.
+5. **`_evaluation.py`** — the engines behind `evaluate`, built on the same nodes. The
+   `"numpy"` engine first calls every node's `_evaluator` over `ast._walk()`, which validates
+   the whole tree (support, `ARITIES`, index literals) before any array work, then `fold`s
+   with the builders, which only apply the operation. Its operator/function tables are built
+   lazily in `_numpy_tables` so importing formulate never imports NumPy. The `"numexpr"`
+   engine renders `to_numexpr()` and calls NumExpr (or `ak.numexpr.evaluate` for awkward
+   input), with its own pre-checks for what NumExpr gets wrong. Engine-specific semantics
+   (booleans in arithmetic, empty `Min$`, per-entry reductions) and the places the engines
+   disagree are documented in `docs/guide/evaluation.rst` and `issues.rst`. `extras.py`
+   imports the optional NumPy/NumExpr dependencies with an install hint.
 
-Cutting across all of it, `_traversal.py` holds the single bottom-up walk both stages 2 and 3
+Cutting across all of it, `_traversal.py` holds the single bottom-up walk stages 2, 3 and 5
 are built on. It is underscore-prefixed because unlike the modules above it names no part of
 the conversion — `fold` is a generic utility, is not documented, and nothing outside the
 package should import it.
