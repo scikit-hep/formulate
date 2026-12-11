@@ -594,5 +594,6 @@ longest key at each level. ROOT does not warn about its choices either.
 ROOT also lets an expression call a method of a stored object, ``jet.Pt()``,
 and index a collection of objects before the member, ``jets[0].pt``, which it
 reads the same as ``jets.pt[0]``. formulate has neither: the first is
-rejected as an unknown namespace and the second is a parse error. ``jets.pt[0]`` parses in ROOT
-syntax, as an index into the variable ``jets.pt``.
+rejected as an unknown namespace and the second is a parse error.
+``jets.pt[0]`` parses in ROOT syntax, as an index into the variable
+``jets.pt``.

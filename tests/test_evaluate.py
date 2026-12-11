@@ -1655,14 +1655,27 @@ def test_missing_variables_without_any_given_say_where_to_put_them():
     assert "calling scope" not in str(excinfo.value)
 
 
-def test_numexpr_engine_keeps_an_encoded_spelling_apart_from_the_dotted_name():
+@ENGINES
+def test_numexpr_engine_keeps_an_encoded_spelling_apart_from_the_dotted_name(engine):
     """`jet.pt` is `jet_2e_pt` in to_numexpr(); the engine must not mistake a
     variable really called that for it."""
     data = {"jet.pt": X, "jet_2e_pt": Y}
-    for engine in _evaluation.ENGINES:
-        np.testing.assert_array_equal(
-            formulate.evaluate("jet.pt - jet_2e_pt", data, engine=engine), X - Y
-        )
+    np.testing.assert_array_equal(
+        formulate.evaluate("jet.pt - jet_2e_pt", data, engine=engine), X - Y
+    )
+
+
+@ENGINES
+def test_reduction_keeps_an_encoded_spelling_apart_from_the_dotted_name(engine):
+    """The argument of a reduction is rendered on its own, and must be given
+    the same names as the whole expression."""
+    data = {"jet.pt": M, "jet_2e_pt": 2 * M}
+    np.testing.assert_array_equal(
+        formulate.evaluate(
+            "Sum$(jet.pt - jet_2e_pt)", data, engine=engine, syntax="root"
+        ),
+        -M.sum(1),
+    )
 
 
 def test_numexpr_engine_reads_variables_named_like_numexpr_functions():

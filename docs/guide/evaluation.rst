@@ -59,7 +59,7 @@ if the same expression is computed on many batches of data:
 .. _evaluation-variables:
 
 Dotted names
-------------------
+------------
 
 A name with a dot in it, such as ROOT's ``jet.pt``, is first looked up as it
 is, as one key. That is how uproot's ``tree.arrays()`` names the sub-branches

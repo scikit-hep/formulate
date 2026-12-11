@@ -260,7 +260,8 @@ class AST(metaclass=ABCMeta):
 
         :raises ValueError: if the expression uses a construct with no NumPy
             equivalent that can be written as a single name, such as NumExpr's
-            ``contains``.
+            ``contains``, or a dotted name that is not a valid attribute
+            access, such as ``header_0.30_cc_asy_PT``.
 
         .. code-block:: pycon
 
