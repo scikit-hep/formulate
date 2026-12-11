@@ -134,9 +134,16 @@ def _expand(ptnode: lark.Tree) -> tuple[Sequence[Any], Callable[..., AST.AST]]:
                 func_name = var_name.removesuffix("$").lower()
                 if func_name in FUNCTIONS:
                     return (), _constant(AST.Call(func_name, ()))
-            if any(
-                not part.isidentifier() or iskeyword(part)
-                for part in var_name.split(".")
+            # Only the first part has to start like an identifier: ROOT reads
+            # `header_0.30_cc_asy_PT` as one branch name, as written, and an
+            # LHCb tuple tool really does make branches named like that.
+            first, *rest = var_name.split(".")
+            if (
+                not first.isidentifier()
+                or iskeyword(first)
+                or any(
+                    not f"_{part}".isidentifier() or iskeyword(part) for part in rest
+                )
             ):
                 msg = f'The symbol "{var_name}" is not a valid symbol.'
                 raise SyntaxError(msg)

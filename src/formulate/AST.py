@@ -17,8 +17,8 @@ how "this construct has no faithful equivalent here" is expressed, and raises
 """
 
 from abc import ABCMeta, abstractmethod
-from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ordered_set import OrderedSet
@@ -61,6 +61,14 @@ class _Backend:
     # Whether a name this backend cannot spell is hex-encoded rather than
     # emitted as written. See `_encode_name`.
     encode_invalid_names: bool = False
+    # Whether a dotted name is emitted as attribute access, which needs every
+    # part of it to be an identifier: `header_0.30_cc_asy_PT` cannot be.
+    attribute_names: bool = False
+    # What to write for each variable instead of its name, if anything. The
+    # NumExpr engine passes every variable under a generated name, so that
+    # nothing it writes can collide with another variable or with a NumExpr
+    # function, whatever the variables are called.
+    names: Mapping[str, str] | None = None
 
 
 _NUMEXPR = _Backend(
@@ -90,6 +98,7 @@ _PYTHON = _Backend(
     function_prefix="np.",
     unparenthesized_ops=frozenset({","}),
     unary_functions=PYTHON_UNARY_FUNCTIONS,
+    attribute_names=True,
 )
 
 
@@ -186,9 +195,16 @@ class AST(metaclass=ABCMeta):
         Named constants have no NumExpr spelling and are substituted by their
         numeric value, so ``pi`` comes back as ``3.141592653589793``.
 
+        NumExpr cannot read a name with a dot in it, so a dotted name such as
+        ROOT's ``branch.leaf`` is hex-encoded, to ``branch_2e_leaf``; see
+        :ref:`issues-dotted-names`.
+
         :raises ValueError: if the expression uses a construct NumExpr has no
             equivalent for, such as array indexing, ``inf``, or the
-            element-wise ``TMath::Min``/``TMath::Max``.
+            element-wise ``TMath::Min``/``TMath::Max``, or if it uses both a
+            dotted name and a name spelled like its encoding, such as
+            ``branch.leaf`` and ``branch_2e_leaf``, which NumExpr could not
+            tell apart.
 
         .. code-block:: pycon
 
@@ -196,7 +212,21 @@ class AST(metaclass=ABCMeta):
             >>> formulate.from_root("TMath::Sqrt(x**2 + y**2)").to_numexpr()
             'sqrt(((x ** 2) + (y ** 2)))'
         """
-        return self._to_backend(_NUMEXPR)
+        source = self._to_backend(_NUMEXPR)
+        names = self.variables
+        for name in names:
+            if "." in name and (encoded := _encode_name(name)) in names:
+                msg = (
+                    f'The names "{name}" and "{encoded}" would both be written '
+                    f'as "{encoded}" in NumExpr. Rename one of them, or use '
+                    f"formulate.evaluate, which keeps them apart."
+                )
+                raise ValueError(msg)
+        return source
+
+    def _to_numexpr_with_names(self, names: Mapping[str, str]) -> str:
+        """NumExpr source in which each variable is written as `names` says."""
+        return self._to_backend(replace(_NUMEXPR, names=names))
 
     def to_root(self) -> str:
         """Render the expression as a ROOT ``TTreeFormula`` string.
@@ -240,8 +270,9 @@ class AST(metaclass=ABCMeta):
 
         :param variables: what each variable in the expression is bound to:
             anything that can be indexed by name, such as a ``dict``, a pandas
-            ``DataFrame`` or an awkward record array. It may be omitted when
-            the expression has no variables.
+            ``DataFrame`` or an awkward record array, in which a dotted name
+            may also be nested. It may be omitted when the expression has no
+            variables.
         :param engine: ``"numpy"`` (the default) or ``"numexpr"``.
         :returns: an array, or a tuple of arrays for ROOT's ``a:b``.
         :raises NameError: if a variable is missing from `variables`.
@@ -363,8 +394,19 @@ class Symbol(AST):
                 # unary minus, so the sign would escape the exponent and
                 # ``eminus ** 2`` would come out negative.
                 text = f"({text})"
-        elif backend.encode_invalid_names and "." in self.name:
-            text = _encode_name(self.name)
+        elif backend.names is not None:
+            text = backend.names[self.name]
+        elif "." in self.name:
+            if backend.encode_invalid_names:
+                text = _encode_name(self.name)
+            elif backend.attribute_names and not all(
+                part.isidentifier() for part in self.name.split(".")
+            ):
+                msg = (
+                    f'The name "{self.name}" cannot be written in '
+                    f"{backend.name}, where a dot is attribute access."
+                )
+                raise ValueError(msg)
         return lambda: text
 
     def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:

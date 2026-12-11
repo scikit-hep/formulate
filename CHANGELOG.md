@@ -7,6 +7,8 @@ This release adds evaluation of expressions, alongside bug fixes and maintenance
 ### Features
 
 - `formulate.evaluate()` and `AST.evaluate()` compute an expression on arrays, in either syntax. The default `"numpy"` engine works on NumPy and awkward arrays, jagged ones included, with ROOT's per-entry meaning for `Sum$`, `Min$`, `Length$` and indexing; the `"numexpr"` engine hands the expression to NumExpr. See the [evaluation guide](https://formulate.readthedocs.io/latest/guide/evaluation.html).
+- `evaluate()` finds a dotted name such as `jet.pt` either as one key, which is how uproot's `tree.arrays()` names a split object's sub-branches, or, failing that, as a field `pt` inside `jet`, which is how it returns leaf-list branches and unsplit objects; nested dicts and structured arrays work the same way. See [dotted names](https://formulate.readthedocs.io/latest/guide/evaluation.html#dotted-names).
+- A dotted name whose later parts start with a digit, such as LHCb's `header_0.30_cc_asy_PT`, now parses in both syntaxes, as it does in ROOT ([#21](https://github.com/scikit-hep/formulate/issues/21)). `to_python()` refuses it, since Python would read the dot as attribute access.
 - A new `numpy` extra, `pip install formulate[numpy]`, installs what the default engine needs. `formulate.extras` imports the optional libraries with an error that says how to install them.
 
 ### Bug fixes
@@ -20,6 +22,7 @@ This release adds evaluation of expressions, alongside bug fixes and maintenance
 - `named_constants` and `unnamed_constants` ignored the indexed expression itself, so `pi[0]` reported no constants.
 - `from_root()` and `from_numexpr()` accepted arbitrary keyword arguments and silently ignored them, turning a typo into a no-op.
 - The ROOT parse-error hints missed a bare `&` or `|` written without surrounding spaces.
+- `to_numexpr()` writes `branch.leaf` as `branch_2e_leaf`, and so silently merged it with a variable really called `branch_2e_leaf` in the same expression. It now raises `ValueError` instead.
 - Converting `TMath::Min`/`TMath::Max` to numexpr reported the internal name (`Function "tmath_min" is not supported`) rather than what was written.
 
 ### Improvements

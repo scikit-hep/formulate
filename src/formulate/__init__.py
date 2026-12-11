@@ -128,8 +128,11 @@ def evaluate(
         :func:`from_numexpr`.
     :param variables: what each variable in the expression is bound to:
         anything that can be indexed by name, such as a ``dict`` of arrays, a
-        pandas ``DataFrame`` or an awkward record array. Lists are converted
-        to NumPy arrays. It may be omitted when the expression has no
+        pandas ``DataFrame``, an awkward record array or a NumPy structured
+        array. Lists are converted to NumPy arrays. A dotted name such as
+        ``jet.pt`` is looked up as one key, or failing that as ``pt`` within
+        ``jet``; see :ref:`evaluation-variables`. Nothing is read from the
+        calling scope, so it may be omitted only when the expression has no
         variables.
     :param syntax: the language a string `expression` is written in,
         ``"numexpr"`` or ``"root"``. It matters: ``a^b`` is XOR in one and a

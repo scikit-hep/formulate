@@ -30,9 +30,10 @@ languages (see :doc:`issues`):
    formulate.evaluate("px > 2 && TMath::Sqrt(py) < 2.5", data, syntax="root")
 
 ``variables`` can be anything indexed by name: a ``dict``, a pandas
-``DataFrame`` or an awkward record array. Lists are converted to NumPy arrays,
-and a dotted ROOT branch name such as ``branch.leaf`` is looked up as written.
-It may be left out altogether when the expression has no variables. A result
+``DataFrame``, an awkward record array or a NumPy structured array. Lists are
+converted to NumPy arrays. Unlike ``numexpr.evaluate``, nothing is read from
+the calling scope, so ``variables`` may only be left out when the expression
+has no variables at all. A result
 that would be a scalar comes back as a zero-dimensional array, as it does from
 NumExpr:
 
@@ -51,6 +52,43 @@ if the same expression is computed on many batches of data:
    selection = formulate.from_root("TMath::Sqrt(px**2 + py**2) > 5")
    print(list(selection.variables))
    selection.evaluate(data)
+
+.. _evaluation-variables:
+
+Dotted names
+------------------
+
+A name with a dot in it, such as ROOT's ``jet.pt``, is first looked up as it
+is, as one key. That is how uproot's ``tree.arrays()`` names the sub-branches
+of a split object, so the flat arrays it returns just work:
+
+.. jupyter-execute::
+
+   import awkward as ak
+
+   flat = ak.Array({"jet.pt": [[50.0, 20.0], [], [40.0]], "met": [10.0, 5.0, 20.0]})
+   formulate.evaluate("jet.pt > met", flat, syntax="root")
+
+If there is no such key, the name is split at a dot and the rest is looked up
+inside what the first part names. That is how ``tree.arrays()`` returns a
+leaf-list branch or an unsplit object, as a record of its members, and how
+nested dicts and structured arrays are read:
+
+.. jupyter-execute::
+
+   nested = ak.Array({"jet": {"pt": [[50.0, 20.0], [], [40.0]]}, "met": [10.0, 5.0, 20.0]})
+   formulate.evaluate("jet.pt > met", nested, syntax="root")
+
+A name with more than one dot is searched depth first, trying the longest key
+at each level before a shorter one: ``a.b.c`` is ``variables["a.b.c"]`` if
+there is one, else ``variables["a.b"]["c"]``, else ``variables["a"]["b.c"]``,
+else ``variables["a"]["b"]["c"]``. The first that exists is used, without
+complaint if a later one would also have matched, so a key that is spelled
+exactly as in the expression always wins. A name that is found nowhere is
+reported as missing, under the name as written.
+
+ROOT's own rules for a dotted name depend on how the tree was written, and in
+one corner they differ from these; see :ref:`issues-dotted-lookup`.
 
 What the operators mean
 ------------------------
@@ -122,8 +160,6 @@ Engines
    formulate.evaluate("sqrt(px**2 + py**2)", data, engine="numexpr")
 
 .. jupyter-execute::
-
-   import awkward as ak
 
    jagged = ak.Array({"pt": [[50.0, 20.0], [], [40.0]], "met": [10.0, 5.0, 20.0]})
    formulate.evaluate("pt > met", jagged, engine="numexpr")

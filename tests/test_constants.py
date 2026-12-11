@@ -530,3 +530,86 @@ def test_division_by_zero_differs_from_root(jagged_tree):
     for engine in ("numpy", "numexpr"):
         result = formulate.evaluate("1 / n", data, syntax="root", engine=engine)
         assert result.tolist() == [1 / 3, math.inf, 0.5]
+
+
+# --- Dotted branch names, against TTreeFormula ---
+#
+# What TTreeFormula makes of `a.b` depends on how the tree was written, and
+# formulate never sees the tree, only what was read from it. These are checked
+# against the arrays uproot's tree.arrays() gives for the same tree: a split
+# object's sub-branch is a flat field named as the sub-branch is ("jet.pt"), a
+# leaf-list branch is a record of its leaves (b.x and b.y), and a branch with a
+# single leaf is a plain array under the branch's name, whatever the leaf is
+# called.
+
+DOTTED_ENTRIES = 3
+
+
+@pytest.fixture(scope="module")
+def dotted_tree():
+    if not hasattr(ROOT, "FormulateJet"):
+        ROOT.gInterpreter.Declare("struct FormulateJet { float pt; float eta; };")
+    tree = ROOT.TTree("dotted", "dotted")
+    jet = ROOT.FormulateJet()
+    leaves = array.array("d", [0.0, 0.0])
+    header = array.array("d", [0.0])
+    branch_cx = array.array("d", [0.0])
+    leaf_cx = array.array("d", [0.0])
+    tree.Branch("jet.", jet)  # a split object: sub-branches jet.pt and jet.eta
+    tree.Branch("b", leaves, "x/D:y/D")
+    tree.Branch("header_0.30_cc_asy_PT", header, "header_0.30_cc_asy_PT/D")
+    tree.Branch("c.x", branch_cx, "c.x/D")
+    tree.Branch("c", leaf_cx, "x/D")
+    for i in range(DOTTED_ENTRIES):
+        jet.pt, jet.eta = 10.0 + i, 0.5 * i
+        leaves[0], leaves[1] = 100.0 + i, 200.0 + i
+        header[0] = 0.25 + i
+        branch_cx[0], leaf_cx[0] = 7.0 + i, 70.0 + i
+        tree.Fill()
+    tree._formulate_buffers = (jet, leaves, header, branch_cx, leaf_cx)
+    return tree
+
+
+def dotted_arrays():
+    """What uproot's tree.arrays() gives for `dotted_tree`."""
+    entries = range(DOTTED_ENTRIES)
+    return ak.Array(
+        {
+            "jet.pt": [10.0 + i for i in entries],
+            "jet.eta": [0.5 * i for i in entries],
+            "b": {"x": [100.0 + i for i in entries], "y": [200.0 + i for i in entries]},
+            "header_0.30_cc_asy_PT": [0.25 + i for i in entries],
+            "c.x": [7.0 + i for i in entries],
+            "c": [70.0 + i for i in entries],
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "jet.pt * 2",
+        "jet.pt * jet.eta",
+        "b.x + b.y",
+        "jet.pt + b.x",
+        "header_0.30_cc_asy_PT * 2",
+        "header_0.30_cc_asy_PT + jet.pt",
+    ],
+)
+@pytest.mark.parametrize("engine", ["numpy", "numexpr"])
+def test_dotted_names_match_ttreeformula(expr, engine, dotted_tree):
+    expected = ttree_instances(dotted_tree, expr)
+    got = as_instances(
+        formulate.evaluate(expr, dotted_arrays(), syntax="root", engine=engine)
+    )
+    assert got == expected
+
+
+def test_a_branch_named_like_a_leaf_differs_from_root(dotted_tree):
+    """With both a branch `c.x` and a branch `c` whose leaf is `x`, ROOT reads
+    `c.x` as the leaf, whichever branch came first. The arrays have only the
+    branch: a single-leaf branch is read under the branch's name. That is
+    what uproot's own expressions read too."""
+    assert ttree_instances(dotted_tree, "c.x") == [[70.0], [71.0], [72.0]]
+    result = formulate.evaluate("c.x", dotted_arrays(), syntax="root")
+    assert result.to_list() == [7.0, 8.0, 9.0]

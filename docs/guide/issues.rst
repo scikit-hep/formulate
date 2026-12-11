@@ -253,9 +253,9 @@ hexadecimal, wrapped in underscores.
 
 **This is the name you have to supply when you evaluate with numexpr
 yourself.** ``.`` is ``0x2e``, so the array above must be passed to numexpr as
-``branch_2e_leaf``, not as ``branch.leaf``. :func:`formulate.evaluate` does the
-encoding for you, with either engine, so there the array is passed under its
-original name. :attr:`~formulate.AST.AST.variables` reports the original
+``branch_2e_leaf``, not as ``branch.leaf``. :func:`formulate.evaluate` does not
+use these names at all, with either engine, so there the array is passed under
+its original name. :attr:`~formulate.AST.AST.variables` reports the original
 name, since the tree keeps ROOT's spelling:
 
 .. jupyter-execute::
@@ -263,9 +263,29 @@ name, since the tree keeps ROOT's spelling:
    list(formulate.from_root("branch.leaf > 10").variables)
 
 Underscores are encoded too when they sit inside a name that is being encoded,
-which is what keeps ``a.b_c`` (``a_2e_b_5f_c``) distinct from a branch really
-called ``a_2e_b_c``. Names that numexpr can already spell are passed through
-untouched, so an ordinary ``pt_corrected`` is left alone.
+which keeps two dotted names from ever encoding alike: ``a.b_c`` is
+``a_2e_b_5f_c``. Names that numexpr can already spell are passed through
+untouched, so an ordinary ``pt_corrected`` is left alone. That leaves one
+ambiguity: a name with no dot that is spelled like an encoding, such as a
+branch really called ``branch_2e_leaf``. ``to_numexpr()`` refuses an
+expression that uses it together with ``branch.leaf``, since numexpr would read
+the same array for both:
+
+.. jupyter-execute::
+
+   try:
+       formulate.from_root("branch.leaf - branch_2e_leaf").to_numexpr()
+   except ValueError as error:
+       print(error)
+
+:func:`formulate.evaluate` computes that expression correctly with both
+engines: the ``"numexpr"`` engine passes every variable to numexpr under a
+generated name rather than its own.
+
+A part after a dot may start with a digit, as in the
+``header_0.30_cc_asy_PT`` branches an LHCb tuple tool writes, where ``0.30`` is
+a cone size. ROOT reads that as one branch name, and so does formulate, in
+either syntax; numexpr gets ``header_5f_0_2e_30_5f_cc_5f_asy_5f_PT``.
 
 The encoding is not undone on the way back: ``from_numexpr`` cannot tell an
 encoded ``branch.leaf`` from a branch genuinely named ``branch_2e_leaf``, and
@@ -273,6 +293,74 @@ silently renaming the latter would be worse than not restoring the former. A
 ROOT → numexpr → ROOT round trip therefore keeps the encoded spelling, in the
 same way it keeps the numeric value of a named constant.
 
-ROOT and Python are unaffected. Note that ``to_python()`` emits the dot as
-written, where it is a genuine attribute lookup — which is what you want only
-if you evaluate against an object rather than a dict keyed by branch name.
+ROOT is unaffected. ``to_python()`` emits the dot as written, where it is a
+genuine attribute lookup — which is what you want only if you evaluate against
+an object rather than a dict keyed by branch name — and so it refuses a name
+such as ``header_0.30_cc_asy_PT``, which Python cannot read as one.
+
+.. _issues-dotted-lookup:
+
+ROOT, uproot and ``evaluate`` find a dotted name differently
+---------------------------------------------------------------------------
+
+``TTreeFormula`` resolves ``a.b`` against the structure of the tree it is
+given. :func:`formulate.evaluate` only has the arrays read from it, and has to
+find ``a.b`` among them: it looks the whole name up first, and only if that
+fails splits it at a dot and looks for ``b`` inside ``a`` (see
+:ref:`evaluation-variables`). On what uproot's ``tree.arrays()`` returns, that
+finds what ROOT finds for the common layouts. This was checked with ROOT 6.42
+and uproot 5.7:
+
+.. list-table::
+   :header-rows: 1
+
+   * - How the branch was written
+     - ROOT reads
+     - ``tree.arrays()`` has
+     - ``evaluate`` finds it
+   * - A split object, with the trailing dot: ``Branch("jet.", obj)``
+     - ``jet.pt``
+     - a field ``"jet.pt"``
+     - by its full name
+   * - A leaf list: ``Branch("b", buf, "x/D:y/D")``
+     - ``b.x``, or ``x``
+     - a record ``b`` with fields ``x`` and ``y``
+     - in the record
+   * - An unsplit object: ``Branch("jet", obj, 32000, 0)``
+     - ``jet.pt``
+     - a record ``jet``
+     - in the record
+   * - A dotted name that is not structure: ``header_0.30_cc_asy_PT``
+     - as written
+     - a field under that name
+     - by its full name
+   * - A split object without the trailing dot: ``Branch("mu", obj)``
+     - ``mu.pt``, or ``pt``
+     - a field ``"pt"``
+     - only as ``pt``
+   * - A single leaf named differently: ``Branch("bname", buf, "lname/D")``
+     - ``bname``, ``lname`` or ``bname.lname``
+     - a field ``"bname"``
+     - only as ``bname``
+
+In the last two rows uproot names the array after the sub-branch or the
+branch, not after every path ROOT accepts, so the expression has to use that
+name. uproot's own expression language, which looks a dotted name up only as a
+whole, finds the same arrays there.
+
+The one real disagreement is a tree with both a branch called ``c.x`` and a
+branch ``c`` whose leaf is ``x``. ROOT reads ``c.x`` as the leaf of ``c``,
+whichever branch was written first. ``tree.arrays()`` has the two under the
+names of their branches, ``"c.x"`` and ``"c"``, so ``evaluate`` reads the
+branch ``c.x``, as uproot's expressions do.
+
+When the arrays themselves could be read more than one way, such as a dict
+with both a ``"jet.pt"`` key and a ``"jet"`` record that has a ``pt``, the
+order of the search decides, without an error: the full name first, then the
+longest key at each level. ROOT does not warn about its choices either.
+
+ROOT also lets an expression call a method of a stored object, ``jet.Pt()``,
+and index a collection of objects before the member, ``jets[0].pt``, which it
+reads the same as ``jets.pt[0]``. formulate has neither: the first is
+rejected as an unknown namespace and the second is a parse error. ``jets.pt[0]`` parses in ROOT
+syntax, as an index into the variable ``jets.pt``.
