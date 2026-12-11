@@ -452,6 +452,18 @@ def test_unknown_syntax():
         formulate.evaluate("1", syntax="python")
 
 
+def test_syntax_is_checked_for_a_parsed_expression_too():
+    parsed = formulate.from_root("x + 1")
+    with pytest.raises(ValueError, match="Unknown syntax 'bogus'"):
+        formulate.evaluate(parsed, DATA, syntax="bogus")
+
+
+@pytest.mark.parametrize("expression", [5, None, b"x + 1"])
+def test_expression_must_be_a_string_or_parsed(expression):
+    with pytest.raises(TypeError, match="string or a parsed expression"):
+        formulate.evaluate(expression, DATA)
+
+
 def test_syntax_selects_the_parser():
     """`^` is XOR in NumExpr and a power in ROOT."""
     a, b = np.array([True, False]), np.array([True, True])

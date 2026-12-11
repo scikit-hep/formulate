@@ -22,7 +22,7 @@ how "this construct has no faithful equivalent here" is expressed, and raises
 from abc import ABCMeta, abstractmethod
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from ordered_set import OrderedSet
 
@@ -238,13 +238,13 @@ class AST(metaclass=ABCMeta):
         """
         return self._to_backend(_PYTHON)
 
-    # Any: variables is duck-typed (dict, awkward or structured array, DataFrame),
-    # and the result is whatever array type those inputs produce.
+    # Any: variables is duck-typed (dict, awkward or structured array), and
+    # the result is whatever array type those inputs produce.
     def evaluate(
         self,
         variables: Any = None,  # noqa: ANN401
         *,
-        engine: str = "numpy",
+        engine: Literal["numpy", "numexpr"] = "numpy",
     ) -> Any:  # noqa: ANN401
         """Compute the expression's value on arrays.
 

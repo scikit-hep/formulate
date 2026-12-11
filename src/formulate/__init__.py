@@ -41,6 +41,10 @@ from .exceptions import ParseError
 __all__ = ["from_numexpr", "from_root", "evaluate", "ParseError", "__version__"]  # noqa: RUF022
 
 
+_SYNTAXES = ("numexpr", "root")
+"""The values `syntax` accepts in :func:`evaluate`."""
+
+
 @functools.cache
 def _get_parser(parser_type: Literal["root", "numexpr"]) -> lark.Lark:
     grammar = (
@@ -118,8 +122,8 @@ def evaluate(
     expression: str | AST.AST,
     variables: Any = None,  # noqa: ANN401
     *,
-    syntax: str = "numexpr",
-    engine: str = "numpy",
+    syntax: Literal["numexpr", "root"] = "numexpr",
+    engine: Literal["numpy", "numexpr"] = "numpy",
 ) -> Any:  # noqa: ANN401
     """Compute an expression on arrays.
 
@@ -191,12 +195,17 @@ def evaluate(
         >>> formulate.evaluate("x > 1.5 && x < 2.5", {"x": x}, syntax="root")
         array([False,  True, False])
     """
+    if syntax not in _SYNTAXES:
+        expected = ", ".join(repr(name) for name in _SYNTAXES)
+        msg = f"Unknown syntax {syntax!r}; expected one of {expected}."
+        raise ValueError(msg)
     if isinstance(expression, str):
-        if syntax == "numexpr":
-            expression = from_numexpr(expression)
-        elif syntax == "root":
-            expression = from_root(expression)
-        else:
-            msg = f"Unknown syntax {syntax!r}; expected 'numexpr' or 'root'."
-            raise ValueError(msg)
+        parse = from_numexpr if syntax == "numexpr" else from_root
+        expression = parse(expression)
+    elif not isinstance(expression, AST.AST):
+        msg = (
+            f"The expression must be a string or a parsed expression, not "
+            f"{type(expression).__name__}."
+        )
+        raise TypeError(msg)
     return expression.evaluate(variables, engine=engine)

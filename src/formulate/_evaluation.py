@@ -20,7 +20,7 @@ import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import ModuleType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from . import extras
 from ._traversal import fold
@@ -112,7 +112,7 @@ class _Evaluator:
     values: Mapping[str, Any]
 
 
-def evaluate(ast: "AST", variables: Any, engine: str) -> Any:
+def evaluate(ast: "AST", variables: Any, engine: Literal["numpy", "numexpr"]) -> Any:
     """Evaluate `ast` with `engine`, reading its variables from `variables`."""
     if engine == "numpy":
         return _evaluate_numpy(ast, variables)
