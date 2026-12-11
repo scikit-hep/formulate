@@ -209,8 +209,8 @@ the same type from both. They still differ in a few places:
 
 * An integer combined with a ``float32`` is ``float64`` in the ``"numpy"``
   engine, which is NumPy's rule, and ``float32`` in NumExpr, which cannot hold
-  every ``int32`` exactly. This includes a boolean in arithmetic, which counts
-  as an ``int32``.
+  every ``int32`` exactly. A boolean is not affected: next to a float it is
+  left as it is, so ``(pt > 20) * pt`` keeps the type of ``pt`` in both.
 * A function NumExpr computes in floating point only gives ``float64`` for a
   boolean argument in the ``"numpy"`` engine, and ``float32`` in NumExpr.
 * ``abs`` of a complex number is real in the ``"numpy"`` engine, and a complex

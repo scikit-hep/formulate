@@ -328,12 +328,17 @@ def _numpy_tables() -> tuple[
         # logical instead (True + True is True), or refuses outright, as with
         # `-` and unary `+`, so boolean operands are made integers first:
         # int32, NumExpr's smallest integer, which is what it makes of a
-        # boolean in `b * 2`.
+        # boolean in `b * 2`. Next to a float or complex operand NumPy already
+        # counts a boolean as 0 or 1, and casting it would only widen the
+        # result: `(pt > 20) * pt` stays float32, as in NumExpr.
         def apply(*operands: Any) -> Any:
+            kinds = [_kind(operand) for operand in operands]
+            if "b" not in kinds or not {"f", "c"}.isdisjoint(kinds):
+                return operation(*operands)
             return operation(
                 *(
-                    _astype(operand, np.int32) if _kind(operand) == "b" else operand
-                    for operand in operands
+                    _astype(operand, np.int32) if kind == "b" else operand
+                    for operand, kind in zip(operands, kinds, strict=True)
                 )
             )
 

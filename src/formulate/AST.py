@@ -19,10 +19,11 @@ how "this construct has no faithful equivalent here" is expressed, and raises
 ``ValueError`` rather than emitting something subtly different.
 """
 
+import typing
 from abc import ABCMeta, abstractmethod
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any
 
 from ordered_set import OrderedSet
 
@@ -245,7 +246,7 @@ class AST(metaclass=ABCMeta):
         self,
         variables: Any = None,  # noqa: ANN401
         *,
-        engine: Literal["numpy", "numexpr"] = "numpy",
+        engine: typing.Literal["numpy", "numexpr"] = "numpy",
     ) -> Any:  # noqa: ANN401
         """Compute the expression's value on arrays.
 

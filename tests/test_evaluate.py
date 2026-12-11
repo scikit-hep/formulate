@@ -1205,6 +1205,31 @@ def test_booleans_count_as_numbers_in_awkward_arithmetic():
     ]
 
 
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("(pt > 20) * pt", [0.0, 30.0]),
+        ("pt * (pt > 20)", [0.0, 30.0]),
+        ("(pt > 20) + pt", [10.0, 31.0]),
+        ("(pt > 20) / pt", [0.0, 1 / 30]),
+    ],
+)
+def test_booleans_next_to_floats_keep_the_float_type(expression, expected, engine):
+    """A cut times a float32 branch stays float32, as in NumExpr and NumPy."""
+    pt = np.array([10.0, 30.0], dtype=np.float32)
+    result = formulate.evaluate(expression, {"pt": pt}, engine=engine)
+    assert result.dtype == np.float32
+    np.testing.assert_allclose(result, expected, rtol=1e-6)
+
+
+def test_booleans_next_to_awkward_floats_keep_the_float_type():
+    pt = ak.values_astype(ak.Array([[10.0, 30.0], []]), np.float32)
+    result = numpy_engine("(pt > 20) * pt", {"pt": pt}, "numexpr")
+    assert result.to_list() == [[0.0, 30.0], []]
+    assert str(result.type.content.content) == "float32"
+
+
 def test_logical_and_comparison_operators_keep_booleans():
     data = {"a": A, "b": B}
     for expression in ("(a > 1) && (b > 1)", "!(a > 1)", "(a > 1) == (b > 1)"):
