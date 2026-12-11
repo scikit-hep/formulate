@@ -8,8 +8,9 @@ Common Issues
 
 ``a % b`` is valid in both languages, and formulate converts it in either
 direction without complaint. The two engines do not compute the same thing,
-however, so this is the one conversion that can silently change the meaning of
-an expression.
+however, so this conversion can silently change the meaning of an expression.
+It is one of two documented exceptions to formulate's rule of raising rather
+than approximating; the other is :ref:`issues-logical-bitwise`.
 
 ROOT's ``TTreeFormula`` truncates both operands to integers and then applies
 C's ``%``, whose result takes the sign of the *dividend*. numexpr (and NumPy)
@@ -156,7 +157,7 @@ exact, with two limitations:
   **non-negative** integers. Fractional operands are truncated, where numexpr
   rejects them; negative operands give platform-dependent results.
 
-**The other direction is the documented exception to "no approximations".**
+**The other direction is the second documented exception to "no approximations".**
 numexpr has no logical operators, so ROOT's ``&&``, ``||`` and ``!`` are
 written with numexpr's ``&``, ``|`` and ``~``. This is exact on booleans, which
 is what ``&&`` and ``||`` almost always combine:

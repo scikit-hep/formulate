@@ -2,10 +2,11 @@
 
 ## Unreleased
 
-This is a bug-fix and maintenance release. Python 3.10, which has reached end of life, is no longer supported; Python 3.11 or newer is required. Logical and bitwise operators are now distinct, which changes the output of some conversions (see below).
+This is a bug-fix and maintenance release. Its breaking changes are that Python 3.10 is no longer supported, and that logical and bitwise operators are now distinct, which changes the output of some conversions.
 
 ### Breaking changes
 
+- Python 3.10, which has reached end of life, is no longer supported; Python 3.11 or newer is required.
 - NumExpr's `&`, `|` and `~` were treated as the logical operators ROOT spells `&&`, `||` and `!`, which is only true on booleans: `(flags & 4) != 0` converted to ROOT as `((flags && 4) != 0)`, losing the bit mask. They now parse to new bitwise operators (`bitand`, `bitor`, `bitnot` in the AST). NumExpr's `&` and `|` convert to ROOT's bitwise `&` and `|`, and `~`, which ROOT does not have, raises instead of becoming `!`.
 - The ROOT parser now accepts the bitwise `&` and `|` that `TTreeFormula` supports, with C++ precedence (looser than comparisons, tighter than `&&` and `||`). Its parse errors no longer suggest `&&` and `||` in place of them.
 - `to_python()` renders ROOT's `&&` and `||` as `np.logical_and` and `np.logical_or` instead of the bitwise `&` and `|`, which disagree with them on integers and raise on floats, matching how `!` was already rendered as `np.logical_not`.
@@ -21,7 +22,6 @@ This is a bug-fix and maintenance release. Python 3.10, which has reached end of
 - Zero-argument calls such as `Length$()` raised an internal error.
 - `named_constants` and `unnamed_constants` ignored the indexed expression itself, so `pi[0]` reported no constants.
 - `from_root()` and `from_numexpr()` accepted arbitrary keyword arguments and silently ignored them, turning a typo into a no-op.
-- The ROOT parse-error hints missed a bare `&` or `|` written without surrounding spaces.
 - Converting `TMath::Min`/`TMath::Max` to numexpr reported the internal name (`Function "tmath_min" is not supported`) rather than what was written.
 
 ### Improvements
