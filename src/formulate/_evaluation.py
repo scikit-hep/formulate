@@ -252,9 +252,11 @@ def _numpy_tables() -> tuple[
         # integer or boolean base is promoted (multiplying by the weakly-typed
         # Python 1.0 leaves float32 and complex bases alone), so that
         # `n ** -1` is a fraction, and the result's dtype never depends on the
-        # values that happen to be in the data.
-        dtype = getattr(base, "dtype", None)
-        if dtype is None or dtype.kind not in "fc":
+        # values that happen to be in the data. A floating-point exponent
+        # already makes the result floating point, and promoting the base
+        # would only widen it, as `numeric` avoids for booleans: `b ** f` is
+        # float32 for a float32 `f`, as in NumExpr.
+        if {_kind(base), _kind(exponent)}.isdisjoint({"f", "c"}):
             base = np.multiply(base, 1.0)
         return np.power(base, exponent)
 

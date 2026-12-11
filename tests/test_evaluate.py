@@ -316,6 +316,26 @@ def test_power_keeps_float32_and_complex():
     assert formulate.evaluate("pow(x, 2)", {"x": X + 1j}).dtype == np.complex128
 
 
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [("b ** f", [1.0, 0.0]), ("2 ** f", [4.0, 8.0])],
+)
+def test_power_with_a_float32_exponent_stays_float32(expression, expected, engine):
+    """The base is only promoted to make the result floating point, which a
+    floating-point exponent already does; promoting it anyway gave float64."""
+    data = {"b": np.array([True, False]), "f": np.array([2.0, 3.0], np.float32)}
+    result = formulate.evaluate(expression, data, engine=engine)
+    assert result.dtype == np.float32
+    np.testing.assert_array_equal(result, expected)
+    jagged = {
+        "b": ak.Array([[True], [], [False]]),
+        "f": ak.values_astype(ak.Array([[2.0], [], [3.0]]), np.float32),
+    }
+    result = formulate.evaluate(expression, jagged, engine=engine)
+    assert str(ak.type(result)) == "3 * var * float32"
+
+
 # --- Input types, which follow NumExpr's in both engines ---
 
 # NumExpr computes in bool, int32, int64, float32, float64 and complex128 only,
