@@ -544,6 +544,77 @@ def test_division_by_zero_differs_from_root(jagged_tree):
         assert result.tolist() == [1 / 3, math.inf, 0.5]
 
 
+# --- evaluate() on doubly nested and multi-dimensional branches ---
+#
+# ROOT's reductions take in everything in an entry, however deeply nested:
+# Sum$ of a vector<vector<double>> totals every inner vector, and Length$
+# counts all of their values. The same goes for a fixed-size `f[2][3]/D`.
+
+NESTED_ENTRIES = [[[1.0, 2.0], [3.0]], [], [[], [4.0]], [[5.0, 6.0, 7.0], [8.0], [9.0]]]
+FIXED_SHAPE = (2, 3)
+
+
+@pytest.fixture(scope="module")
+def nested_tree():
+    tree = ROOT.TTree("nested", "nested")
+    nested = ROOT.std.vector(ROOT.std.vector("double"))()
+    fixed = array.array("d", [0.0] * math.prod(FIXED_SHAPE))
+    tree.Branch("w", nested)
+    tree.Branch("f", fixed, "f[2][3]/D")
+    for entry_number, entry in enumerate(NESTED_ENTRIES):
+        nested.clear()
+        for values in entry:
+            inner = ROOT.std.vector("double")()
+            for value in values:
+                inner.push_back(value)
+            nested.push_back(inner)
+        for position in range(len(fixed)):
+            fixed[position] = 10.0 * entry_number + position
+        tree.Fill()
+    tree._formulate_buffers = (nested, fixed)
+    return tree
+
+
+NESTED_EXPRESSIONS = [
+    "Sum$(w)",
+    "Min$(w)",
+    "Max$(w)",
+    "Length$(w)",
+    "Sum$(w > 2)",
+    "w[1]",
+    "Sum$(f)",
+    "Min$(f)",
+    "Max$(f)",
+    "Length$(f)",
+    "f[1]",
+    "f[0][2]",
+]
+
+
+@pytest.mark.parametrize("expr", NESTED_EXPRESSIONS)
+def test_evaluate_matches_ttreeformula_on_nested_branches(expr, nested_tree):
+    # Filled as the tree is: position p of entry e holds 10 * e + p.
+    positions = np.arange(math.prod(FIXED_SHAPE), dtype=np.float64)
+    tens = 10.0 * np.arange(len(NESTED_ENTRIES))[:, np.newaxis]
+    data = {
+        "w": ak.Array(NESTED_ENTRIES),
+        "f": (tens + positions).reshape(len(NESTED_ENTRIES), *FIXED_SHAPE),
+    }
+    expected = ttree_instances(nested_tree, expr)
+    got = as_instances(formulate.evaluate(expr, data, syntax="root"))
+    assert got == expected
+
+
+def test_indexing_an_empty_nested_entry_differs_from_root(nested_tree):
+    """`w[0]` has no value in an entry with no inner vectors, so its Sum$ is
+    missing in formulate, and 0 in ROOT, which reduces nothing."""
+    assert ttree_instances(nested_tree, "Sum$(w[0])")[1] == [0.0]
+    result = formulate.evaluate(
+        "Sum$(w[0])", {"w": ak.Array(NESTED_ENTRIES)}, syntax="root"
+    )
+    assert result.to_list()[1] is None
+
+
 # --- evaluate() on unsigned branches ---
 #
 # TTreeFormula computes in floating point, so an unsigned branch goes below

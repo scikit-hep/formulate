@@ -221,8 +221,8 @@ Jagged data
 ROOT's array functions are defined per entry: ``Sum$(pt)`` is one number for
 each event, totalling that event's ``pt``. Evaluation follows the same model.
 The first axis of every array is the entries, and ``sum``, ``prod``, ``min``,
-``max`` and ``length`` reduce along the *last* axis. On a 2-D or jagged array
-that gives one value per entry:
+``max`` and ``length`` reduce all the others. On a 2-D or jagged array that
+gives one value per entry:
 
 .. jupyter-execute::
 
@@ -244,6 +244,17 @@ that is missing altogether, ``None`` in awkward, stays missing, as it does for
 
    print(formulate.evaluate("Min$(pt)", events, syntax="root"))
 
+A doubly nested branch, such as a ``vector<vector<double>>``, is reduced as a
+whole too, as in ROOT: ``Sum$`` totals every inner vector of an entry, and
+``Length$`` counts all of their values. The same goes for a fixed-size
+branch with more than one dimension, such as ``f[2][3]/D``:
+
+.. jupyter-execute::
+
+   nested = ak.Array([[[1.0, 2.0], [3.0]], [], [[], [4.0]]])
+   print(formulate.evaluate("Sum$(w)", {"w": nested}, syntax="root"))
+   print(formulate.evaluate("Length$(w)", {"w": nested}, syntax="root"))
+
 ``pt[i]`` picks position ``i`` in every entry. An entry too short to have it
 gives a missing value, where ROOT gives no value for that entry. On a NumPy
 array, which cannot have short entries, an index past the end raises
@@ -254,6 +265,10 @@ an index that varies per entry, such as ``pt[n - 1]``, is rejected.
 
    print(formulate.evaluate("pt[1]", events, syntax="root"))
 
+A missing value stays missing through a reduction, so for a doubly nested
+``w``, ``Sum$(w[0])`` is missing in an entry with no inner vectors, where ROOT
+gives the ``Sum$`` of nothing, 0.
+
 A per-entry value broadcasts against a jagged branch, so the ``met`` of each
 event is compared with every ``pt`` in it:
 
@@ -262,7 +277,7 @@ event is compared with every ``pt`` in it:
    print(formulate.evaluate("pt > met", events, syntax="root"))
    print(formulate.evaluate("Sum$(pt > met)", events, syntax="root"))
 
-On a 1-D array, the last axis is the only axis, so a reduction totals the whole
+On a 1-D array, the entries are the only axis, so a reduction totals the whole
 array, as NumExpr's ``sum`` does. That is *not* what ROOT does with a scalar
 branch; see :ref:`issues-scalar-reductions`.
 

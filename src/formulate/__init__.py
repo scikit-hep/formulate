@@ -175,10 +175,11 @@ def evaluate(
     :ref:`issues-engines`.
 
     * The first axis of an array is the entries. ``sum``, ``prod``, ``min``,
-      ``max`` and ``length`` work along the *last* axis, so on a 2-D or
-      jagged array they give one value per entry, as ROOT's ``Sum$`` and
-      friends do, and on a 1-D array they reduce the whole array, as
-      NumExpr's do. ``min`` and ``max`` of an empty entry are 0, as in ROOT.
+      ``max`` and ``length`` reduce every other axis, so on a 2-D, jagged or
+      more deeply nested array they give one value per entry, as ROOT's
+      ``Sum$`` and friends do, and on a 1-D array they reduce the whole
+      array, as NumExpr's do. ``min`` and ``max`` of an empty entry are 0, as
+      in ROOT.
     * ``arr[i]`` picks position ``i`` within every entry. An awkward array
       entry too short to have it gives a missing value, as ROOT gives no
       value there.

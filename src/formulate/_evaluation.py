@@ -9,9 +9,9 @@ expression with :meth:`~formulate.AST.AST.to_numexpr` and hands the string to
 NumExpr.
 
 Both read data the same way: the first axis of an array is the entries, and a
-reduction such as ``sum`` works along the last one, so it totals each entry of
-a 2-D or jagged array, as ROOT's ``Sum$`` does, and a 1-D array as a whole, as
-NumExpr's ``sum`` does.
+reduction such as ``sum`` works along every other axis, so it totals each entry
+of a 2-D, jagged or more deeply nested array, as ROOT's ``Sum$`` does, and a
+1-D array, which has no other axis, as a whole, as NumExpr's ``sum`` does.
 """
 
 import functools
@@ -37,7 +37,7 @@ ENGINES = ("numpy", "numexpr")
 """The values `engine` accepts."""
 
 REDUCTIONS = frozenset({"sum", "prod", "min", "max"})
-"""Functions that reduce an array along its last axis."""
+"""Functions that reduce each entry of an array to one value."""
 
 FLOATING = frozenset(
     {
@@ -258,6 +258,20 @@ def _numpy_tables() -> tuple[
             base = np.multiply(base, 1.0)
         return np.power(base, exponent)
 
+    def per_entry(array: Any) -> Any:
+        # ROOT reduces everything in an entry, so `Sum$` of a vector<vector>
+        # or of a fixed-size `x[2][3]` branch totals all of its values. Every
+        # axis after the first is flattened into one, and the reduction is
+        # along that. A 1-D array is left alone, and reduced as a whole.
+        if (ak := _awkward(array)) is not None:
+            while array.ndim > 2:
+                array = ak.flatten(array, axis=2)
+            return array
+        shape = np.shape(array)
+        if len(shape) > 2:
+            return np.reshape(array, (shape[0], math.prod(shape[1:])))
+        return array
+
     def reduction(name: str) -> Callable[[Any], Any]:
         reduce = getattr(np, name)
         # What ROOT's Min$ and Max$ give for an entry with no elements, rather
@@ -266,6 +280,7 @@ def _numpy_tables() -> tuple[
         fills_empty = name in {"min", "max"}
 
         def apply(array: Any) -> Any:
+            array = per_entry(array)
             if (ak := _awkward(array)) is not None:
                 if not fills_empty:
                     return getattr(ak, name)(array, axis=-1)
@@ -293,6 +308,7 @@ def _numpy_tables() -> tuple[
         return apply
 
     def length(array: Any) -> Any:
+        array = per_entry(array)
         if (ak := _awkward(array)) is not None:
             return ak.num(array, axis=-1)
         shape = np.shape(array)

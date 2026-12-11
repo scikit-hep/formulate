@@ -86,10 +86,12 @@ Reductions of a scalar branch reduce the whole array
 
 When formulate :doc:`evaluates <evaluation>` an expression, ``Sum$``,
 ``Min$``, ``Max$``, ``Length$`` (and NumExpr's ``sum``, ``prod``, ``min`` and
-``max``) work along the *last* axis of an array. For a jagged or 2-D branch
-that is per entry, which is what ROOT does. For a 1-D array, the last axis is
-the entries themselves, so the whole array is reduced to one value, which is
-what NumExpr does:
+``max``) reduce every axis of an array but the first, which is the entries.
+For a jagged, 2-D or more deeply nested branch, such as a
+``vector<vector<double>>``, that reduces each entry to one value, taking in
+all of its values however they are nested, which is what ROOT does. A 1-D
+array has no axis but the entries themselves, so the whole array is reduced
+to one value, which is what NumExpr does:
 
 .. jupyter-execute::
 

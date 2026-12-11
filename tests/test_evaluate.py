@@ -197,7 +197,11 @@ def test_numexpr_engine_supports_only_what_numexpr_can_spell():
         numexpr_engine("m[0]", {"m": np.ones((2, 2))}, syntax="root")
 
 
-@pytest.mark.parametrize("value", [np.ones((2, 3)), V], ids=["rectangular", "jagged"])
+@pytest.mark.parametrize(
+    "value",
+    [np.ones((2, 3)), V, ak.Array([[[1.0], []], []])],
+    ids=["rectangular", "jagged", "nested"],
+)
 def test_numexpr_engine_refuses_to_reduce_more_than_one_dimension(value):
     with pytest.raises(ValueError, match="cannot reduce 'v'"):
         numexpr_engine("sum(v)", {"v": value})
@@ -619,6 +623,54 @@ def test_numexpr_engine_reduces_a_flat_awkward_array():
     """awkward's wrapper cannot reduce, so this goes to NumExpr directly."""
     result = formulate.evaluate("sum(x)", {"x": ak.Array([1.0, 2.0])}, engine="numexpr")
     assert result == 3.0
+
+
+# A vector<vector<double>> branch. ROOT reduces everything in an entry, as
+# test_constants.py checks against TTreeFormula.
+NESTED = ak.Array([[[1.0, 2.0], [3.0]], [], [[], [4.0]], [[5.0, 6.0, 7.0], [8.0]]])
+
+NESTED_CASES = [
+    ("Sum$(w)", [6.0, 0.0, 4.0, 26.0]),
+    ("Min$(w)", [1.0, 0.0, 4.0, 5.0]),
+    ("Max$(w)", [3.0, 0.0, 4.0, 8.0]),
+    ("Length$(w)", [3, 0, 1, 4]),
+    ("prod(w)", [6.0, 1.0, 4.0, 1680.0]),
+    ("Sum$(w > 2)", [1, 0, 1, 4]),
+    # The second entry has no w[0]: that is a missing value, as it is
+    # without the Sum$, where ROOT gives a Sum$ of nothing, 0.
+    ("Sum$(w[0])", [3.0, None, 0.0, 18.0]),
+]
+
+
+@pytest.mark.parametrize(("expression", "expected"), NESTED_CASES)
+def test_reductions_of_nested_entries_reduce_all_of_them(expression, expected):
+    result = numpy_engine(expression, {"w": NESTED}, "root")
+    assert result.to_list() == expected
+
+
+def test_reductions_of_nested_entries_keep_missing_entries_and_dtype():
+    nested = ak.values_astype(ak.Array([[[1, 2], [None]], None, [[]]]), np.float32)
+    assert numpy_engine("Min$(w)", {"w": nested}, "root").to_list() == [1, None, 0]
+    assert numpy_engine("Length$(w)", {"w": nested}, "root").to_list() == [3, None, 0]
+    result = numpy_engine("Sum$(w)", {"w": nested}, "root")
+    assert str(ak.type(result)) == "3 * ?float32"
+
+
+def test_reductions_of_fixed_size_entries_reduce_all_of_them():
+    """A fixed-size branch such as `x[2][3]/D`, which ROOT totals per entry."""
+    cube = np.arange(24.0).reshape(4, 2, 3)
+    data = {"c": cube}
+    for function in ("Sum$", "Min$", "Max$"):
+        reduce = {"Sum$": np.sum, "Min$": np.min, "Max$": np.max}[function]
+        np.testing.assert_array_equal(
+            numpy_engine(f"{function}(c)", data, "root"), reduce(cube, axis=(1, 2))
+        )
+    np.testing.assert_array_equal(numpy_engine("Length$(c)", data, "root"), [6] * 4)
+    empty = {"c": np.zeros((3, 0, 2), dtype=np.float32)}
+    result = numpy_engine("Min$(c)", empty, "root")
+    assert result.tolist() == [0.0] * 3
+    assert result.dtype == np.float32
+    np.testing.assert_array_equal(numpy_engine("Length$(c)", empty, "root"), [0] * 3)
 
 
 def test_jagged_indexing_two_levels_deep():
