@@ -116,6 +116,50 @@ expression to NumExpr, and NumExpr's own rules apply instead, which differ for
 ROOT's logical operators on numbers, for booleans in arithmetic and for
 ``**`` with integers; see :ref:`issues-engines`.
 
+.. _evaluation-types:
+
+Types
+------------------
+
+Both engines compute in the types NumExpr has: ``bool``, ``int32``,
+``int64``, ``float32``, ``float64`` and ``complex128``. Any other input is
+converted before computing starts, as NumExpr converts it:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Input
+     - Computed as
+   * - ``int8``, ``int16``, ``uint8``, ``uint16``
+     - ``int32``
+   * - ``uint32``, ``uint64``
+     - ``int64``
+   * - ``float16``
+     - ``float32``
+   * - ``complex64``
+     - ``complex128``
+
+So an unsigned count goes below zero rather than wrapping around, as it does
+in ROOT, and a small integer does not overflow at 256:
+
+.. jupyter-execute::
+
+   n_jet = np.array([0, 1, 3], dtype=np.uint32)
+   formulate.evaluate("nJet - 1", {"nJet": n_jet})
+
+A ``uint64`` above ``2**63`` does wrap around, in both engines; event numbers,
+the usual 64-bit unsigned branch, stay far below that.
+
+The functions NumExpr computes in floating point only, such as ``sqrt``,
+``exp``, ``abs`` and ``floor``, give ``float64`` for an integer or boolean
+argument. A number written in the expression is typed as NumExpr types it: one
+with a decimal point, or a named constant such as ``pi``, is a ``float64``, so
+``x * 0.5`` is ``float64`` even for a ``float32`` ``x``. An integer is an
+``int32``, or an ``int64`` if it does not fit in one, so it leaves the type of
+an array alone (``x * 2`` stays ``float32``). From there, NumPy's rules
+combine the types, which agree with NumExpr's except where noted in
+:ref:`issues-engine-types`.
+
 A bare name the expression reads as a constant, such as ``pi`` or ``tau``,
 cannot also be a variable: if ``variables`` has a value under that name,
 evaluation raises ``ValueError`` rather than silently using the constant. A

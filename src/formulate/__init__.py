@@ -189,6 +189,9 @@ def evaluate(
       ``(a > 1) + (b > 1)`` counts the conditions that hold.
     * ``**`` is computed in floating point: integer operands are promoted,
       so ``n ** -1`` is a fraction, as in ROOT.
+    * Inputs are converted to the types NumExpr computes in, so an unsigned
+      or 8-bit integer becomes an ``int32`` or ``int64`` and does not wrap
+      around; see :ref:`evaluation-types`.
     * ``%`` is floating-point modulo, as in NumExpr and NumPy; see
       :ref:`issues-modulo` for how ROOT differs.
     * Division by zero and invalid operations give ``inf`` and ``nan``

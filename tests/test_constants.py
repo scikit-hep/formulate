@@ -544,6 +544,35 @@ def test_division_by_zero_differs_from_root(jagged_tree):
         assert result.tolist() == [1 / 3, math.inf, 0.5]
 
 
+# --- evaluate() on unsigned branches ---
+#
+# TTreeFormula computes in floating point, so an unsigned branch goes below
+# zero like any other. NumPy alone would keep it unsigned, and wrap around.
+
+UNSIGNED_VALUES = [0, 1, 3, 2**32 - 1]
+
+
+@pytest.fixture(scope="module")
+def unsigned_tree():
+    tree = ROOT.TTree("unsigned", "unsigned")
+    value = array.array("I", [0])
+    tree.Branch("u", value, "u/i")
+    for entry in UNSIGNED_VALUES:
+        value[0] = entry
+        tree.Fill()
+    tree._formulate_buffers = (value,)
+    return tree
+
+
+@pytest.mark.parametrize("engine", ["numpy", "numexpr"])
+@pytest.mark.parametrize("expr", ["u - 1", "u - 5", "-u", "u * 2", "u / 2"])
+def test_evaluated_unsigned_branch_matches_root(expr, engine, unsigned_tree):
+    data = {"u": np.array(UNSIGNED_VALUES, dtype=np.uint32)}
+    expected = [value for (value,) in ttree_instances(unsigned_tree, expr)]
+    got = formulate.evaluate(expr, data, syntax="root", engine=engine)
+    assert got.tolist() == expected
+
+
 # --- Bitwise and logical operators on integers ---
 #
 # NumExpr's '&', '|' and '~' are bitwise on integers, and logical only on

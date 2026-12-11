@@ -223,6 +223,199 @@ def test_power_keeps_float32_and_complex():
     assert formulate.evaluate("pow(x, 2)", {"x": X + 1j}).dtype == np.complex128
 
 
+# --- Input types, which follow NumExpr's in both engines ---
+
+# NumExpr computes in bool, int32, int64, float32, float64 and complex128 only,
+# and so does the NumPy engine: every other input type is converted first.
+WIDENED = {
+    "int8": "int32",
+    "int16": "int32",
+    "uint8": "int32",
+    "uint16": "int32",
+    "uint32": "int64",
+    "uint64": "int64",
+    "float16": "float32",
+    "complex64": "complex128",
+}
+REAL_DTYPES = [
+    "int8",
+    "int16",
+    "int32",
+    "int64",
+    "uint8",
+    "uint16",
+    "uint32",
+    "uint64",
+    "float16",
+    "float32",
+    "float64",
+]
+TYPED = np.array([0, 1, 3, 7])
+
+AGREE_ON_REAL_NUMBERS = [
+    "x",
+    "x + 0",
+    "x * 2",
+    "x + x",
+    "-x",
+    "x - 1",
+    "x + 0.5",
+    "x * 0.5",
+    "x / 2",
+    "x % 2",
+    "x > 1",
+    "x == 1",
+    "x * pi",
+    "where(x > 1, x, 0)",
+    "where(x > 1, x, 0.5)",
+    "sqrt(x)",
+    "exp(x)",
+    "log(x + 1)",
+    "sin(x)",
+    "arctan2(x, 2)",
+    "abs(x)",
+    "floor(x)",
+    "ceil(x)",
+]
+AGREE_ON_BOOLEANS = ["x", "x == 1", "x & x", "~x", "where(x, 1.5, 0.5)"]
+AGREE_ON_COMPLEX_NUMBERS = ["x", "x + 0", "x * 2", "-x", "x * 0.5", "sqrt(x)", "exp(x)"]
+
+
+@pytest.mark.parametrize(
+    ("expression", "dtype"),
+    [(e, d) for e in AGREE_ON_REAL_NUMBERS for d in REAL_DTYPES]
+    + [(e, "bool") for e in AGREE_ON_BOOLEANS]
+    + [(e, d) for e in AGREE_ON_COMPLEX_NUMBERS for d in ("complex64", "complex128")],
+)
+def test_engines_agree_on_the_type_of_the_result(expression, dtype):
+    data = {"x": TYPED.astype(dtype)}
+    expected = numexpr_engine(expression, data)
+    result = numpy_engine(expression, data)
+    assert result.dtype == expected.dtype
+    # NumExpr has float32 functions of its own, which can differ in the last
+    # place from NumPy's.
+    np.testing.assert_allclose(result, expected, rtol=1e-6)
+
+
+@pytest.mark.parametrize("dtype", sorted(WIDENED))
+def test_inputs_are_widened_as_numexpr_does(dtype):
+    for engine in _evaluation.ENGINES:
+        result = formulate.evaluate("x", {"x": TYPED.astype(dtype)}, engine=engine)
+        assert result.dtype == WIDENED[dtype]
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+def test_unsigned_integers_do_not_wrap_around(engine):
+    """NanoAOD's nJet is a UInt_t, a uint32 in uproot; ROOT gives -1 here."""
+    n_jet = np.array([0, 1, 3], dtype=np.uint32)
+    result = formulate.evaluate("nJet - 1", {"nJet": n_jet}, engine=engine)
+    assert result.tolist() == [-1, 0, 2]
+    assert result.dtype == np.int64
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+def test_small_integers_do_not_overflow(engine):
+    x = np.array([200, 10], dtype=np.uint8)
+    for expression, expected in (("x * 2", [400, 20]), ("x + x", [400, 20])):
+        result = formulate.evaluate(expression, {"x": x}, engine=engine)
+        assert result.tolist() == expected
+    result = formulate.evaluate("-x", {"x": x}, engine=engine)
+    assert result.tolist() == [-200, -10]
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+def test_functions_of_integers_are_float64(engine):
+    """NumPy alone would compute exp of an int8 in float16, overflowing at 12."""
+    small = {"x": np.array([12], dtype=np.int8), "y": np.array([4], dtype=np.int16)}
+    result = formulate.evaluate("exp(x)", small, engine=engine)
+    assert result.dtype == np.float64
+    assert np.isfinite(result).all()
+    assert formulate.evaluate("sqrt(y)", small, engine=engine).dtype == np.float64
+    assert formulate.evaluate("abs(-y)", small, engine=engine).dtype == np.float64
+
+
+def test_functions_of_booleans_are_float64():
+    """Where NumExpr makes them float32, a documented difference."""
+    data = {"b": np.array([True, False])}
+    assert numpy_engine("sqrt(b)", data).dtype == np.float64
+    assert numexpr_engine("sqrt(b)", data).dtype == np.float32
+
+
+def test_awkward_inputs_are_widened_without_losing_their_structure():
+    n = ak.values_astype(ak.Array([[0, 1], None, [], [3, None]]), np.uint32)
+    for engine in _evaluation.ENGINES:
+        result = formulate.evaluate("n - 1", {"n": n}, engine=engine)
+        assert result.to_list() == [[-1, 0], None, [], [2, None]]
+        assert str(ak.type(result)) == "4 * option[var * ?int64]"
+    small = ak.values_astype(ak.Array([[4], []]), np.int16)
+    result = numpy_engine("sqrt(x)", {"x": small})
+    assert str(ak.type(result)) == "2 * var * float64"
+
+
+def test_awkward_records_are_left_for_awkward_to_refuse():
+    records = ak.Array([{"a": 1, "b": 2.0}])
+    with pytest.raises(ValueError, match="cannot broadcast records"):
+        numpy_engine("-x", {"x": records})
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+def test_an_awkward_array_of_unknown_type_is_float64(engine):
+    """``ak.Array([])`` has no type yet; NumExpr reads it as float64."""
+    result = formulate.evaluate(
+        "where(x > 1, x, 0)", {"x": ak.Array([])}, engine=engine
+    )
+    assert str(ak.type(result)) == "0 * float64"
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+@pytest.mark.parametrize(
+    "value", [np.uint32(0), np.array(0, dtype=np.uint8)], ids=["scalar", "0-d"]
+)
+def test_zero_dimensional_inputs_are_widened(value, engine):
+    result = formulate.evaluate("x - 1", {"x": value}, engine=engine)
+    assert result.shape == ()
+    assert result == -1
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+def test_literals_are_typed_as_numexpr_types_them(engine):
+    """A float literal or constant is float64, and an integer too big for an
+    int32 is an int64, rather than taking the type of the array."""
+    data = {"n": np.array([1, 2], dtype=np.int32), "f": np.ones(2, dtype=np.float32)}
+    result = formulate.evaluate("n + 3000000000", data, engine=engine)
+    assert result.tolist() == [3000000001, 3000000002]
+    assert result.dtype == np.int64
+    assert formulate.evaluate("f * 0.5", data, engine=engine).dtype == np.float64
+    assert formulate.evaluate("f * pi", data, engine=engine).dtype == np.float64
+    assert formulate.evaluate("f * 2", data, engine=engine).dtype == np.float32
+    assert formulate.evaluate("n * 2", data, engine=engine).dtype == np.int32
+
+
+def test_integers_with_float32_follow_numpy():
+    """A documented difference: NumExpr computes these in float32, which
+    cannot hold every int32."""
+    data = {"n": np.array([2**24 + 1], dtype=np.int32), "f": np.ones(1, np.float32)}
+    result = numpy_engine("n * f", data)
+    assert result.dtype == np.float64
+    assert result.tolist() == [2**24 + 1]
+    assert numexpr_engine("n * f", data).dtype == np.float32
+
+
+def test_abs_of_a_complex_number_is_real():
+    """A documented difference: NumExpr's is complex, with no imaginary part."""
+    data = {"z": np.array([3 + 4j])}
+    assert numpy_engine("abs(z)", data).tolist() == [5.0]
+    assert numexpr_engine("abs(z)", data).tolist() == [5 + 0j]
+
+
+def test_complex_is_complex128():
+    data = {"x": np.ones(2, dtype=np.float32)}
+    for engine in _evaluation.ENGINES:
+        assert formulate.evaluate("complex(x, x)", data, engine=engine).dtype == (
+            np.complex128
+        )
+
+
 def test_division_of_integers_is_true_division():
     np.testing.assert_array_equal(numpy_engine("n / 3"), N / 3)
 

@@ -180,6 +180,26 @@ If an expression applies logical operators to numbers, or does arithmetic on
 booleans, compare explicitly (``n != 0``, ``where(a > 1, 1, 0)``) or use the
 default engine.
 
+.. _issues-engine-types:
+
+**They mostly agree on types, but not everywhere.** Both engines convert
+their inputs to the types NumExpr computes in, and type literals as NumExpr
+does (see :ref:`evaluation-types`), so an expression of one variable gives
+the same type from both. They still differ in a few places:
+
+* An integer combined with a ``float32`` is ``float64`` in the ``"numpy"``
+  engine, which is NumPy's rule, and ``float32`` in NumExpr, which cannot hold
+  every ``int32`` exactly. This includes a boolean in arithmetic, which counts
+  as an ``int32``.
+* A function NumExpr computes in floating point only gives ``float64`` for a
+  boolean argument in the ``"numpy"`` engine, and ``float32`` in NumExpr.
+* ``abs`` of a complex number is real in the ``"numpy"`` engine, and a complex
+  number with no imaginary part in NumExpr.
+* NumExpr converts the argument of ``real``, ``imag`` and ``conj`` to a
+  complex number first, so ``real(n)`` is ``float64`` there for an integer
+  ``n``, and ``conj(x)`` is ``complex128`` for a floating-point ``x``. The
+  ``"numpy"`` engine keeps the argument's type.
+
 .. _issues-fixed-size:
 
 Fixed-size branches broadcast from the last axis

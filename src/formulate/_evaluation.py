@@ -39,6 +39,60 @@ ENGINES = ("numpy", "numexpr")
 REDUCTIONS = frozenset({"sum", "prod", "min", "max"})
 """Functions that reduce an array along its last axis."""
 
+FLOATING = frozenset(
+    {
+        "abs",
+        "arccos",
+        "arccosh",
+        "arcsin",
+        "arcsinh",
+        "arctan",
+        "arctan2",
+        "arctanh",
+        "ceil",
+        "cos",
+        "cosh",
+        "exp",
+        "expm1",
+        "floor",
+        "log",
+        "log10",
+        "log1p",
+        "log2",
+        "sin",
+        "sinh",
+        "sqrt",
+        "tan",
+        "tanh",
+    }
+)
+"""Functions NumExpr computes only in floating point.
+
+It converts an integer argument to float64 first, so ``abs(n)`` and
+``floor(n)`` are float64 too; the NumPy engine does the same, rather than let
+NumPy pick float16 for an 8-bit integer and float32 for a 16-bit one. NumExpr
+converts a boolean to float32, which the NumPy engine does not copy: there it
+is float64 as well.
+"""
+
+# NumExpr computes in bool, int32, int64, float32, float64 and complex128
+# only, and converts every input to one of them before it starts. The NumPy
+# engine converts its inputs the same way, so that both engines compute in
+# the same types and agree on the result's dtype: otherwise NumPy keeps a
+# uint32 unsigned, so that `nJet - 1` wraps around to 4294967295 for an event
+# with no jets, and lets 8-bit integers overflow at 256. uint64 becomes int64,
+# as in NumExpr, which wraps around above 2**63 rather than below 0.
+_WIDENED = {
+    "int8": "int32",
+    "int16": "int32",
+    "uint8": "int32",
+    "uint16": "int32",
+    "uint32": "int64",
+    "uint64": "int64",
+    "float16": "float32",
+    "complex64": "complex128",
+}
+
 _XOR_HINT = (
     "'^' is XOR in NumExpr syntax, which is only defined for integers and "
     "booleans; use '**' for powers, or pass syntax='root', where '^' is a power."
@@ -59,6 +113,7 @@ class _Evaluator:
     operators: Mapping[str, Callable[..., Any]]
     functions: Mapping[str, Callable[..., Any]]
     constants: Mapping[str, Any]
+    literal: Callable[[int | float], Any]
     index: Callable[..., Any]
     values: Mapping[str, Any]
 
@@ -247,20 +302,37 @@ def _numpy_tables() -> tuple[
         return np.full(shape[:-1], shape[-1])
 
     def complex_(real: Any, imag: Any) -> Any:
-        return np.add(real, np.multiply(imag, 1j))
+        # complex128, as in NumExpr, rather than the complex64 a weakly-typed
+        # 1j would make of float32 parts.
+        return np.add(real, np.multiply(imag, np.complex128(1j)))
 
     def numeric(operation: Callable[..., Any]) -> Callable[..., Any]:
         # ROOT computes with booleans as the numbers 0 and 1, so the number of
         # cuts passed is `(a > 1) + (b > 1)`. NumPy's arithmetic on booleans is
         # logical instead (True + True is True), or refuses outright, as with
-        # `-` and unary `+`, so boolean operands are made integers first.
-        # Multiplying by the weakly-typed Python 1 gives NumPy's default
-        # integer, for NumPy and awkward arrays alike, so that nothing
-        # overflows.
+        # `-` and unary `+`, so boolean operands are made integers first:
+        # int32, NumExpr's smallest integer, which is what it makes of a
+        # boolean in `b * 2`.
         def apply(*operands: Any) -> Any:
             return operation(
                 *(
-                    np.multiply(operand, 1) if _is_boolean(operand) else operand
+                    _astype(operand, np.int32) if _kind(operand) == "b" else operand
+                    for operand in operands
+                )
+            )
+
+        return apply
+
+    def floating(function: Callable[..., Any]) -> Callable[..., Any]:
+        # See FLOATING. An integer literal is left as it is: it takes the type
+        # of what it is combined with, so `arctan2(x, 2)` stays float32, as in
+        # NumExpr, and on its own NumPy already makes it a float64.
+        def apply(*operands: Any) -> Any:
+            return function(
+                *(
+                    _astype(operand, np.float64)
+                    if _kind(operand) in {"b", "i", "u"} and type(operand) is not int
+                    else operand
                     for operand in operands
                 )
             )
@@ -318,13 +390,38 @@ def _numpy_tables() -> tuple[
         "length": length,
         **{name: reduction(name) for name in REDUCTIONS},
     }
+    functions |= {name: floating(functions[name]) for name in FLOATING}
     constants: dict[str, Any] = {
         **NUMEXPR_CONSTANTS,
         "inf": math.inf,
         "neginf": -math.inf,
         "nan": math.nan,
     }
+    # A constant is a float64, as a literal is; see _literal.
+    constants = {
+        name: np.float64(value) if isinstance(value, float) else value
+        for name, value in constants.items()
+    }
     return operators, functions, constants
+
+
+def _literal(value: float) -> Any:
+    """A number written in the expression, typed as NumExpr types it.
+
+    NumExpr reads a literal with a decimal point as a float64, and an integer
+    as an int32, or an int64 if it does not fit in one. A Python number has no
+    type of its own in NumPy, but takes that of the array it is combined with,
+    so `x * 0.5` would stay float32 and `n + 3000000000` overflow an int32
+    rather than give an int64. A small integer can be left as it is: NumExpr
+    has no integer type narrower than int32, so it never changes an array's
+    type in either engine.
+    """
+    np = extras.numpy()
+    if isinstance(value, float):
+        return np.float64(value)
+    if not -(2**31) <= value < 2**31 and -(2**63) <= value < 2**63:
+        return np.int64(value)
+    return value
 
 
 def _awkward_dtype(array: Any) -> Any:
@@ -334,20 +431,68 @@ def _awkward_dtype(array: Any) -> Any:
     types, so no data is touched. None means there is no single dtype: the
     array holds records, or only missing values.
     """
-    form = array.layout.form
-    while hasattr(form, "content"):
-        form = form.content
-    primitive = getattr(form, "primitive", None)
+    primitive = getattr(_innermost_form(array), "primitive", None)
     return None if primitive is None else extras.numpy().dtype(primitive)
 
 
-def _is_boolean(value: Any) -> bool:
-    """Whether `value` is a boolean array or scalar, of either library."""
+def _innermost_form(array: Any) -> Any:
+    """The form of what an awkward array's lists and options hold."""
+    form = array.layout.form
+    while hasattr(form, "content"):
+        form = form.content
+    return form
+
+
+def _kind(value: Any) -> str:
+    """The NumPy dtype kind of `value`, an array of either library or a number.
+
+    ``"b"`` for booleans, ``"i"`` and ``"u"`` for integers, ``"f"`` and ``"c"``
+    for floating-point and complex numbers, and ``""`` for anything without a
+    single numeric type, such as an awkward array of records, which awkward
+    itself refuses to compute with.
+    """
     is_awkward = _awkward(value) is not None
     dtype = _awkward_dtype(value) if is_awkward else getattr(value, "dtype", None)
-    if dtype is None:
-        return isinstance(value, bool)
-    return bool(dtype.kind == "b")
+    if dtype is not None:
+        return str(dtype.kind)
+    # A Python number is a literal or a constant, all of which are NumPy
+    # scalars by now but the integers and the booleans.
+    if isinstance(value, bool):
+        return "b"
+    if isinstance(value, int):
+        return "i"
+    return ""
+
+
+def _astype(value: Any, dtype: Any) -> Any:
+    """`value` converted to `dtype`, keeping an awkward array's structure."""
+    if (ak := _awkward(value)) is not None:
+        # Including an array of unknown type, which has no values to convert.
+        return ak.values_astype(value, dtype, including_unknown=True)
+    np = extras.numpy()
+    if isinstance(value, np.ndarray):
+        return value.astype(dtype)
+    return np.dtype(dtype).type(value)
+
+
+def _widen(values: Mapping[str, Any]) -> dict[str, Any]:
+    """Convert every input to a type NumExpr computes in; see `_WIDENED`.
+
+    An awkward array whose type is still unknown, as ``ak.Array([])`` is, has
+    no values to convert, but becomes float64, which is what NumExpr reads it
+    as.
+    """
+    widened = {}
+    for name, value in values.items():
+        if (ak := _awkward(value)) is None:
+            target = _WIDENED.get(value.dtype.name)
+        elif isinstance(_innermost_form(value), ak.forms.EmptyForm):
+            target = "float64"
+        else:
+            dtype = _awkward_dtype(value)
+            target = None if dtype is None else _WIDENED.get(dtype.name)
+        widened[name] = value if target is None else _astype(value, target)
+    return widened
 
 
 def _index(array: Any, *indices: int) -> Any:
@@ -388,6 +533,7 @@ def _evaluate_numpy(ast: "AST", variables: Any) -> Any:
             operators=operators,
             functions=functions,
             constants=constants,
+            literal=_literal,
             index=_index,
             values=values,
         )
@@ -403,7 +549,7 @@ def _evaluate_numpy(ast: "AST", variables: Any) -> Any:
     values = {name: _as_array(value) for name, value in _bind(ast, variables).items()}
     _check_constants(ast, variables)
     _check_dtypes(values)
-    ready = evaluator(values)
+    ready = evaluator(_widen(values))
     # Division by zero and invalid operations give inf and nan without a
     # warning, as they do in NumExpr (ROOT gives 0 for `/ 0`). NumPy computes
     # both branches of `where` eagerly, so otherwise a guarded

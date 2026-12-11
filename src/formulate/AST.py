@@ -355,9 +355,7 @@ class Literal(AST):
         return lambda: text
 
     def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:
-        # Keep the base parameter name to satisfy LSP (ty's override check).
-        del evaluator
-        value = self.value
+        value = evaluator.literal(self.value)
         return lambda: value
 
 
