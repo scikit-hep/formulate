@@ -407,14 +407,26 @@ def _evaluate_numexpr(ast: "AST", variables: Any) -> Any:
     from .AST import Call  # noqa: PLC0415
 
     source = ast.to_numexpr()
+    # NumExpr can only reduce as the final step, so the one reduction it
+    # allows is the root of the expression, and every variable is inside it.
+    reduction = (
+        ast.function if isinstance(ast, Call) and ast.function in REDUCTIONS else None
+    )
     for node in ast._walk():
-        if isinstance(node, Call):
-            node._check_arity()
+        if not isinstance(node, Call):
+            continue
+        node._check_arity()
+        if node.function in REDUCTIONS and node is not ast:
+            msg = (
+                f'The NumExpr engine can only compute "{node.function}" as the '
+                f"outermost operation of an expression, since NumExpr reduces "
+                f"only as its last step. Use engine='numpy'."
+            )
+            raise ValueError(msg)
     values = _bind(ast, variables)
     _check_constants(ast, variables)
     _check_dtypes(values)
-    reduces = any(getattr(node, "function", None) in REDUCTIONS for node in ast._walk())
-    if reduces:
+    if reduction is not None:
         for name, value in values.items():
             # np.ndim would try, and fail, to make a jagged awkward array
             # rectangular; awkward knows its own depth.
@@ -439,11 +451,28 @@ def _evaluate_numexpr(ast: "AST", variables: Any) -> Any:
     # allowed above when every input is one-dimensional, and then plain NumExpr
     # reads the awkward arrays as NumPy ones.
     evaluate = ne.evaluate
-    if not reduces:
+    if reduction is None:
         for value in values.values():
             if (ak := _awkward(value)) is not None:
                 evaluate = ak.numexpr.evaluate
                 break
-    # An empty global_dict stops NumExpr from looking for anything in the
-    # caller's frame; every name it needs is in local_dict.
-    return evaluate(source, local_dict=local_dict, global_dict={})
+    try:
+        # An empty global_dict stops NumExpr from looking for anything in the
+        # caller's frame; every name it needs is in local_dict.
+        result = evaluate(source, local_dict=local_dict, global_dict={})
+    except SyntaxError as err:
+        # NumExpr compiles the source with Python's parser, which limits how
+        # deeply parentheses nest, and `to_numexpr` parenthesizes every
+        # operation, so a sum of a couple of hundred terms is already "too
+        # many nested parentheses". Nothing else in what it renders is invalid.
+        msg = (
+            f"NumExpr could not compile the expression: {err.msg}. Its output "
+            f"is fully parenthesized, so a long chain of operations can exceed "
+            f"Python's nesting limit. Use engine='numpy', which has none."
+        )
+        raise ValueError(msg) from err
+    # NumExpr reduces an empty array to an empty array, rather than to the
+    # value the NumPy engine gives, which is ROOT's for an empty entry.
+    if reduction is not None and result.shape == (0,):
+        return np.asarray(1 if reduction == "prod" else 0, dtype=result.dtype)
+    return result

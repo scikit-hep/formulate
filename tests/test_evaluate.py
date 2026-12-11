@@ -701,3 +701,38 @@ def test_awkward_min_of_only_missing_values():
     result = formulate.evaluate("min(x)", {"x": ak.Array([None, None])})
     assert result == 0
     assert result.dtype == np.float64
+
+
+# --- The NumExpr engine's limits ---
+
+
+@pytest.mark.parametrize(
+    "expression", ["sum(x) + 1", "1 + sum(x)", "sum(sum(x))", "where(x > 0, max(x), 0)"]
+)
+def test_numexpr_engine_reduces_only_at_the_root(expression):
+    with pytest.raises(ValueError, match=r"outermost operation.*engine='numpy'"):
+        numexpr_engine(expression)
+
+
+def test_numexpr_engine_does_not_blame_a_variable_outside_the_reduction():
+    data = {"x": X, "y": np.ones((4, 2))}
+    with pytest.raises(ValueError, match="outermost") as info:
+        numexpr_engine("sum(x) + y", data)
+    assert "'y'" not in str(info.value)
+    np.testing.assert_array_equal(numpy_engine("sum(x) + y", data), X.sum() + 1)
+
+
+@pytest.mark.parametrize("function", sorted(_evaluation.REDUCTIONS))
+def test_engines_agree_on_empty_reductions(function):
+    data = {"x": np.array([])}
+    expected = numpy_engine(f"{function}(x)", data)
+    result = numexpr_engine(f"{function}(x)", data)
+    assert result.shape == ()
+    assert result == expected
+
+
+def test_numexpr_engine_explains_a_too_deeply_nested_expression():
+    expression = " + ".join(["x"] * 250)
+    with pytest.raises(ValueError, match=r"nested parentheses.*engine='numpy'"):
+        numexpr_engine(expression)
+    np.testing.assert_array_equal(numpy_engine(expression), X * 250)
