@@ -13,6 +13,7 @@ guide already lays them out side by side.
 .. autodata:: formulate.identifiers.UNARY_OPERATORS
 .. autodata:: formulate.identifiers.BINARY_OPERATORS
 .. autodata:: formulate.identifiers.NAMESPACES
+.. autodata:: formulate.identifiers.ARITIES
 
 Backend spellings
 ---------------------------------------
@@ -31,6 +32,7 @@ rendering it raises ``ValueError``.
 .. autodata:: formulate.identifiers.NUMEXPR_OPERATOR_SYMBOLS
 .. autodata:: formulate.identifiers.PYTHON_OPERATOR_SYMBOLS
 .. autodata:: formulate.identifiers.PYTHON_UNARY_FUNCTIONS
+.. autodata:: formulate.identifiers.PYTHON_BINARY_FUNCTIONS
 
 Aliases
 ---------------------------------------

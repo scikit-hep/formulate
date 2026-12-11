@@ -15,6 +15,7 @@ import pytest
 
 import formulate
 from formulate.identifiers import (
+    ARITIES,
     BINARY_OPERATORS,
     CONSTANTS,
     CONSTANTS_ALIASES,
@@ -24,9 +25,11 @@ from formulate.identifiers import (
     NUMEXPR_CONSTANTS,
     NUMEXPR_FUNCTIONS,
     NUMEXPR_OPERATOR_SYMBOLS,
+    PYTHON_BINARY_FUNCTIONS,
     PYTHON_CONSTANTS,
     PYTHON_FUNCTIONS,
     PYTHON_OPERATOR_SYMBOLS,
+    PYTHON_UNARY_FUNCTIONS,
     ROOT_CONSTANTS,
     ROOT_FUNCTIONS,
     ROOT_OPERATOR_SYMBOLS,
@@ -90,6 +93,18 @@ def test_unary_and_binary_operator_names_do_not_overlap():
     assert not UNARY_OPERATORS & BINARY_OPERATORS
 
 
+def test_python_function_operators_have_the_right_arity():
+    assert set(PYTHON_UNARY_FUNCTIONS) <= UNARY_OPERATORS
+    assert set(PYTHON_BINARY_FUNCTIONS) <= BINARY_OPERATORS
+
+
+def test_python_function_operators_are_absent_from_the_symbol_table():
+    """The function tables take precedence, so a symbol for the same operator
+    would be dead and misleading."""
+    function_operators = set(PYTHON_UNARY_FUNCTIONS) | set(PYTHON_BINARY_FUNCTIONS)
+    assert not function_operators & set(PYTHON_OPERATOR_SYMBOLS)
+
+
 @pytest.mark.parametrize(("alias", "target"), sorted(FUNCTION_ALIASES.items()))
 def test_function_aliases_point_at_a_real_function(alias, target):
     assert target in FUNCTIONS
@@ -105,6 +120,12 @@ def test_constant_aliases_point_at_a_real_constant(alias, target):
 @pytest.mark.parametrize("target", sorted(set(CONSTANTS_FUNCTION_ALIASES.values())))
 def test_constant_function_aliases_point_at_a_real_constant(target):
     assert target in CONSTANTS
+
+
+def test_arity_table_only_uses_canonical_names():
+    """Whether it covers what the engines run is checked in test_evaluate.py."""
+    assert set(ARITIES) <= FUNCTIONS
+    assert all(isinstance(count, int) and count > 0 for count in ARITIES.values())
 
 
 def test_function_and_constant_names_do_not_collide():
@@ -146,7 +167,16 @@ def test_functions_accept_any_number_of_arguments(arity):
     )
 
 
-@pytest.mark.parametrize("numpy_name", sorted(set(PYTHON_FUNCTIONS.values())))
+@pytest.mark.parametrize(
+    "numpy_name",
+    sorted(
+        {
+            *PYTHON_FUNCTIONS.values(),
+            *PYTHON_UNARY_FUNCTIONS.values(),
+            *PYTHON_BINARY_FUNCTIONS.values(),
+        }
+    ),
+)
 def test_python_backend_names_exist_in_numpy(numpy_name):
     """Every name the Python backend emits must be a real NumPy attribute,
     otherwise `to_python` produces code that fails with a NameError."""

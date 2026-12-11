@@ -24,7 +24,7 @@ class ParseError(Exception):
         to details such as the line and column.
     """
 
-    def __init__(self, message: str, lark_error: lark.LarkError):
+    def __init__(self, message: str, lark_error: lark.LarkError) -> None:
         super().__init__(message)
         self.lark_error = lark_error
 
@@ -50,19 +50,18 @@ def _build_parse_error(
 def debug_root(exp: str, error: lark.LarkError) -> ParseError:
     """Turn a lark failure on a ROOT expression into a :class:`ParseError`.
 
-    Suggests the ROOT spelling of the logical operators when the expression
-    contains the NumExpr one.
+    Suggests ``!`` when the expression contains NumExpr's ``~``, which ROOT
+    does not have. ``&`` and ``|`` are not flagged: ROOT reads them as the
+    bitwise operators they are in NumExpr, so they parse.
 
     :param exp: the expression that failed to parse.
     :param error: the error lark raised for it.
     """
     suggestions = []
-    if re.search(r"(?<!&)&(?!&)", exp):
-        suggestions.append("- Use '&&' instead of '&'.")
-    if re.search(r"(?<!\|)\|(?!\|)", exp):
-        suggestions.append("- Use '||' instead of '|'.")
     if "~" in exp:
-        suggestions.append("- Use '!' instead of '~'.")
+        suggestions.append(
+            "- ROOT has no bitwise '~'. Use '!' if a logical NOT was meant."
+        )
     # A lone ':', so that the '::' of TMath::Sqrt does not trigger this.
     if re.search(r"(?<!:):(?!:)", exp):
         suggestions.append(

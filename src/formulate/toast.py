@@ -35,8 +35,7 @@ from .identifiers import (
 def _get_var_name(node: lark.Tree | lark.Token) -> str:
     while isinstance(node, lark.Tree):
         node = node.children[0]
-    var_name = str(node)
-    return CONSTANTS_ALIASES.get(var_name, var_name)
+    return str(node)
 
 
 def _get_raw_function_name(node: lark.Tree) -> list[str]:
@@ -126,7 +125,8 @@ def _expand(ptnode: lark.Tree) -> tuple[Sequence[Any], Callable[..., AST.AST]]:
             return arguments, lambda *args: AST.Call(func_name, args)
 
         case lark.Tree(data="symbol", children=children):
-            var_name = _get_var_name(children[0])
+            written = _get_var_name(children[0])
+            var_name = CONSTANTS_ALIASES.get(written, written)
             if var_name in ("True", "False"):
                 var_name = var_name.lower()  # This makes it not a keyword
             # Bare ROOT $ functions (e.g. Length$, Sum$) used without parens
@@ -147,10 +147,14 @@ def _expand(ptnode: lark.Tree) -> tuple[Sequence[Any], Callable[..., AST.AST]]:
             ):
                 msg = f'The symbol "{var_name}" is not a valid symbol.'
                 raise SyntaxError(msg)
-            return (), _constant(AST.Symbol(var_name))
+            # A constant written as a bare name is the one kind that could
+            # have been meant as a variable, so evaluation checks that no
+            # variable is called the same; see `AST.Symbol.bare_name`.
+            bare_name = written if var_name in CONSTANTS else None
+            return (), _constant(AST.Symbol(var_name, bare_name=bare_name))
 
         case lark.Tree(data="literal", children=children):
-            value = literal_eval(children[0])
+            value = literal_eval(str(children[0]))
             # A literal too big for a double overflows to infinity, and there
             # is no way to write infinity as a *literal* in any of the three
             # languages -- rendering it would emit a bare `inf`, which is not

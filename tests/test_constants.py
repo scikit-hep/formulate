@@ -35,10 +35,8 @@ ROOT = pytest.importorskip("ROOT")
 # TFormula's Eval() takes up to four positional variables, named x, y, z and t.
 VARIABLE_VALUES = {"x": 2.0, "y": 3.0, "z": 4.0, "t": 5.0}
 
-# The Python backend renders ROOT's '!' as NumPy's '~', which is only correct
-# for NumPy operands -- '~' on a plain Python bool is deprecated since 3.13 and
-# means bitwise inversion of the underlying int.  Evaluate with NumPy scalars,
-# which is what the generated code is meant to be used with.
+# Evaluate the Python backend's output with NumPy scalars, which is what the
+# generated code is meant to be used with.
 NUMPY_VARIABLE_VALUES = {
     name: np.float64(value) for name, value in VARIABLE_VALUES.items()
 }
@@ -273,7 +271,14 @@ def test_evaluated_expression_matches_root(expr, engine):
     )
 
 
-@pytest.mark.parametrize("expr", SHARED_EXPRESSIONS, ids=lambda x: x)
+# '!' becomes NumExpr's bitwise '~', which ROOT has no spelling for, so it
+# cannot come back.  '&&' and '||' come back as ROOT's bitwise '&' and '|',
+# which still agree on the booleans these expressions combine.
+@pytest.mark.parametrize(
+    "expr",
+    [e for e in SHARED_EXPRESSIONS if "!" not in e.replace("!=", "")],
+    ids=lambda x: x,
+)
 def test_root_expression_keeps_its_value_through_a_round_trip(expr):
     """ROOT -> NumExpr -> ROOT must not change what ROOT computes."""
     canonical = formulate.from_root(expr).to_root()
@@ -435,6 +440,13 @@ JAGGED_EXPRESSIONS = [
     "n && 2",
     "n ** -1",
     "n / 2",
+    # Booleans count as 0 and 1 in arithmetic
+    "(v > 2) + (v > 1)",
+    "(v > 2) - (v > 4)",
+    "-(v > 2)",
+    "(v > 1) * v",
+    "Sum$((v > 1) + (v > 3))",
+    "(s > 1) + (s > 8) == 1",
 ]
 
 
@@ -479,10 +491,15 @@ def as_instances(result) -> list[list[float]]:
     return instances
 
 
-# The element-wise expressions above that the NumExpr engine can also run:
-# it has no indexing or per-entry reductions, and its operators are NumExpr's
-# own, which are bitwise on integers and refuse negative integer powers.
+# The expressions above that the NumExpr engine can also run: it has no
+# indexing or Length$, can reduce only as the outermost operation, and its
+# operators are NumExpr's own, which are bitwise on integers, refuse negative
+# integer powers and add booleans as a logical OR.
 NUMEXPR_JAGGED_EXPRESSIONS = [
+    "Sum$(v)",
+    "Min$(v)",
+    "Max$(v)",
+    "Sum$(v > 2)",
     "s + v",
     "v * s",
     "TMath::Sqrt(v)",
@@ -530,6 +547,266 @@ def test_division_by_zero_differs_from_root(jagged_tree):
     for engine in ("numpy", "numexpr"):
         result = formulate.evaluate("1 / n", data, syntax="root", engine=engine)
         assert result.tolist() == [1 / 3, math.inf, 0.5]
+
+
+# --- evaluate() on doubly nested and multi-dimensional branches ---
+#
+# ROOT's reductions take in everything in an entry, however deeply nested:
+# Sum$ of a vector<vector<double>> totals every inner vector, and Length$
+# counts all of their values. The same goes for a fixed-size `f[2][3]/D`.
+
+NESTED_ENTRIES = [[[1.0, 2.0], [3.0]], [], [[], [4.0]], [[5.0, 6.0, 7.0], [8.0], [9.0]]]
+FIXED_SHAPE = (2, 3)
+
+
+@pytest.fixture(scope="module")
+def nested_tree():
+    tree = ROOT.TTree("nested", "nested")
+    nested = ROOT.std.vector(ROOT.std.vector("double"))()
+    fixed = array.array("d", [0.0] * math.prod(FIXED_SHAPE))
+    tree.Branch("w", nested)
+    tree.Branch("f", fixed, "f[2][3]/D")
+    for entry_number, entry in enumerate(NESTED_ENTRIES):
+        nested.clear()
+        for values in entry:
+            inner = ROOT.std.vector("double")()
+            for value in values:
+                inner.push_back(value)
+            nested.push_back(inner)
+        for position in range(len(fixed)):
+            fixed[position] = 10.0 * entry_number + position
+        tree.Fill()
+    tree._formulate_buffers = (nested, fixed)
+    return tree
+
+
+NESTED_EXPRESSIONS = [
+    "Sum$(w)",
+    "Min$(w)",
+    "Max$(w)",
+    "Length$(w)",
+    "Sum$(w > 2)",
+    "w[1]",
+    "Sum$(f)",
+    "Min$(f)",
+    "Max$(f)",
+    "Length$(f)",
+    "f[1]",
+    "f[0][2]",
+]
+
+
+# Those the NumExpr engine can also run; see NUMEXPR_JAGGED_EXPRESSIONS.
+NUMEXPR_NESTED_EXPRESSIONS = [
+    "Sum$(w)",
+    "Min$(w)",
+    "Max$(w)",
+    "Sum$(w > 2)",
+    "Sum$(f)",
+    "Min$(f)",
+    "Max$(f)",
+]
+
+
+@pytest.mark.parametrize(
+    ("expr", "engine"),
+    [(expr, "numpy") for expr in NESTED_EXPRESSIONS]
+    + [(expr, "numexpr") for expr in NUMEXPR_NESTED_EXPRESSIONS],
+)
+def test_evaluate_matches_ttreeformula_on_nested_branches(expr, engine, nested_tree):
+    # Filled as the tree is: position p of entry e holds 10 * e + p.
+    positions = np.arange(math.prod(FIXED_SHAPE), dtype=np.float64)
+    tens = 10.0 * np.arange(len(NESTED_ENTRIES))[:, np.newaxis]
+    data = {
+        "w": ak.Array(NESTED_ENTRIES),
+        "f": (tens + positions).reshape(len(NESTED_ENTRIES), *FIXED_SHAPE),
+    }
+    expected = ttree_instances(nested_tree, expr)
+    got = as_instances(formulate.evaluate(expr, data, syntax="root", engine=engine))
+    assert got == expected
+
+
+def test_indexing_an_empty_nested_entry_differs_from_root(nested_tree):
+    """`w[0]` has no value in an entry with no inner vectors, so its Sum$ is
+    missing in formulate, and 0 in ROOT, which reduces nothing."""
+    assert ttree_instances(nested_tree, "Sum$(w[0])")[1] == [0.0]
+    result = formulate.evaluate(
+        "Sum$(w[0])", {"w": ak.Array(NESTED_ENTRIES)}, syntax="root"
+    )
+    assert result.to_list()[1] is None
+
+
+# --- evaluate() on unsigned branches ---
+#
+# TTreeFormula computes in floating point, so an unsigned branch goes below
+# zero like any other. NumPy alone would keep it unsigned, and wrap around.
+
+UNSIGNED_VALUES = [0, 1, 3, 2**32 - 1]
+
+
+@pytest.fixture(scope="module")
+def unsigned_tree():
+    tree = ROOT.TTree("unsigned", "unsigned")
+    value = array.array("I", [0])
+    tree.Branch("u", value, "u/i")
+    for entry in UNSIGNED_VALUES:
+        value[0] = entry
+        tree.Fill()
+    tree._formulate_buffers = (value,)
+    return tree
+
+
+@pytest.mark.parametrize("engine", ["numpy", "numexpr"])
+@pytest.mark.parametrize("expr", ["u - 1", "u - 5", "-u", "u * 2", "u / 2"])
+def test_evaluated_unsigned_branch_matches_root(expr, engine, unsigned_tree):
+    data = {"u": np.array(UNSIGNED_VALUES, dtype=np.uint32)}
+    expected = [value for (value,) in ttree_instances(unsigned_tree, expr)]
+    got = formulate.evaluate(expr, data, syntax="root", engine=engine)
+    assert got.tolist() == expected
+
+
+# --- Bitwise and logical operators on integers ---
+#
+# NumExpr's '&', '|' and '~' are bitwise on integers, and logical only on
+# booleans.  ROOT's '&&', '||' and '!' are logical on any number, and
+# TTreeFormula also has a bitwise '&' and '|' (but no '~').  formulate keeps the
+# two families apart, so a bit mask converts to a bit mask.
+#
+# TFormula cannot be used here either: like '%', '&' and '|' do not compile on
+# the doubles it evaluates.  TTreeFormula truncates the operands to integers,
+# which is exact for the integer branches these tests use.
+
+FLAG_VALUES = [0, 1, 2, 4, 5, 6, 12, 255, 2**40 + 4]
+
+
+@pytest.fixture(scope="module")
+def flags_tree():
+    tree = ROOT.TTree("flags", "flags")
+    flags = array.array("q", [0])
+    tree.Branch("flags", flags, "flags/L")
+    for value in FLAG_VALUES:
+        flags[0] = value
+        tree.Fill()
+    tree._formulate_buffers = (flags,)
+    return tree
+
+
+def tree_eval(expression: str, tree) -> list[float]:
+    formula = ROOT.TTreeFormula("f", expression, tree)
+    assert formula.GetNdim() != 0, f"ROOT failed to compile {expression!r}"
+    values = []
+    for index in range(tree.GetEntries()):
+        tree.GetEntry(index)
+        values.append(formula.EvalInstance())
+    return values
+
+
+def numexpr_eval_flags(expression: str) -> list[float]:
+    flags = np.array(FLAG_VALUES, dtype=np.int64)
+    return [float(v) for v in numexpr.evaluate(expression, local_dict={"flags": flags})]
+
+
+BIT_MASKS_NUMEXPR = [
+    "flags & 4",
+    "(flags & 4) != 0",
+    # '&' binds tighter than '!=' in NumExpr; ROOT needs the parentheses
+    "flags & 4 != 0",
+    "flags | 2",
+    "(flags & 3) == 1",
+    "flags & 6 | 1",
+    "(flags & 4) + (flags | 1)",
+]
+
+
+@pytest.mark.parametrize("expr", BIT_MASKS_NUMEXPR, ids=lambda x: x)
+def test_numexpr_bit_mask_evaluates_the_same_in_root(expr, flags_tree):
+    assert tree_eval(
+        formulate.from_numexpr(expr).to_root(), flags_tree
+    ) == numexpr_eval_flags(expr)
+
+
+BIT_MASKS_ROOT = [
+    "flags & 4",
+    "(flags & 4) != 0",
+    # '&' binds looser than '==' in ROOT, as in C++: this is flags & 1
+    "flags & 4 == 4",
+    "flags | 2",
+    "flags & 6 | 1",
+    "(flags & 4) != 0 && flags > 1",
+]
+
+
+@pytest.mark.parametrize("expr", BIT_MASKS_ROOT, ids=lambda x: x)
+def test_root_bit_mask_evaluates_the_same_in_numexpr(expr, flags_tree):
+    assert tree_eval(expr, flags_tree) == numexpr_eval_flags(
+        formulate.from_root(expr).to_numexpr()
+    )
+
+
+def test_bit_mask_is_not_a_logical_and(flags_tree):
+    """What formulate used to emit for ``(flags & 4) != 0``: ROOT's '&&' is
+    logical, so the mask is lost and every nonzero value passes."""
+    bitwise = numexpr_eval_flags("(flags & 4) != 0")
+    assert tree_eval("(flags & 4) != 0", flags_tree) == bitwise
+    assert tree_eval("(flags && 4) != 0", flags_tree) != bitwise
+
+
+def test_ttreeformula_has_no_bitwise_not(flags_tree):
+    """The premise for refusing to convert NumExpr's '~' to ROOT."""
+    assert ROOT.TTreeFormula("f", "~flags", flags_tree).GetNdim() == 0
+    with pytest.raises(ValueError, match="not supported in ROOT"):
+        formulate.from_numexpr("~flags").to_root()
+
+
+@pytest.mark.parametrize("engine", ["numpy", "numexpr"])
+@pytest.mark.parametrize(
+    ("expr", "syntax"),
+    [(expr, "numexpr") for expr in BIT_MASKS_NUMEXPR]
+    + [(expr, "root") for expr in BIT_MASKS_ROOT],
+    ids=lambda x: x,
+)
+def test_evaluated_bit_mask_matches_root(expr, syntax, engine, flags_tree):
+    parsed = getattr(formulate, f"from_{syntax}")(expr)
+    flags = np.array(FLAG_VALUES, dtype=np.int64)
+    result = formulate.evaluate(parsed, {"flags": flags}, engine=engine)
+    assert tree_eval(parsed.to_root(), flags_tree) == [float(v) for v in result]
+
+
+@pytest.mark.parametrize("expr", ["flags && 4", "flags || 0", "!flags"])
+def test_evaluated_logical_operators_on_integers(expr, flags_tree):
+    """The NumPy engine computes ROOT's logical operators as ROOT does; the
+    NumExpr engine runs NumExpr's bitwise ones, as documented."""
+    data = {"flags": np.array(FLAG_VALUES, dtype=np.int64)}
+    expected = tree_eval(expr, flags_tree)
+    got = formulate.evaluate(expr, data, syntax="root")
+    assert [float(v) for v in got] == expected
+    got = formulate.evaluate(expr, data, syntax="root", engine="numexpr")
+    assert [float(v) for v in got] != expected
+
+
+LOGICAL_ON_BOOLEANS = [
+    "(flags > 1) && (flags < 10)",
+    "(flags < 1) || (flags > 10)",
+    "!(flags > 4)",
+]
+
+
+@pytest.mark.parametrize("expr", LOGICAL_ON_BOOLEANS, ids=lambda x: x)
+def test_logical_operators_on_booleans_agree(expr, flags_tree):
+    """NumExpr has no logical operators, so ROOT's become its bitwise ones,
+    which agree with them on booleans: the common case of combining cuts."""
+    assert tree_eval(expr, flags_tree) == numexpr_eval_flags(
+        formulate.from_root(expr).to_numexpr()
+    )
+
+
+@pytest.mark.parametrize("expr", ["flags && 4", "flags || 0", "!flags"])
+def test_logical_operators_on_integers_disagree(expr, flags_tree):
+    """... and disagree on integers.  This is the documented caveat; the test
+    pins it so it stays visible."""
+    assert tree_eval(expr, flags_tree) != numexpr_eval_flags(
+        formulate.from_root(expr).to_numexpr()
+    )
 
 
 # --- Dotted branch names, against TTreeFormula ---

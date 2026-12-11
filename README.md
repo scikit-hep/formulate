@@ -94,7 +94,7 @@ Similarly, when starting with a `numexpr` style expression:
 ```pycon
 >>> my_selection = formulate.from_numexpr("(X_PT > 5) & ((Mu_NHits > 3) | (Mu_PT > 10))")
 >>> my_selection.to_root()
-'((X_PT > 5) && ((Mu_NHits > 3) || (Mu_PT > 10)))'
+'((X_PT > 5) & ((Mu_NHits > 3) | (Mu_PT > 10)))'
 >>> my_selection.to_numexpr()
 '((X_PT > 5) & ((Mu_NHits > 3) | (Mu_PT > 10)))'
 ```
@@ -147,7 +147,7 @@ $ formulate --from-root '(A && B) || TMath::Sqrt(A)' --to-numexpr
 ((A & B) | sqrt(A))
 
 $ formulate --from-numexpr '(A & B) | sqrt(A)' --to-root
-((A && B) || TMath::Sqrt(A))
+((A & B) | TMath::Sqrt(A))
 
 $ formulate --from-root 'TMath::Sqrt(A)' --to-python
 np.sqrt(A)

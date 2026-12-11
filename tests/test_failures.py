@@ -123,11 +123,7 @@ def test_parse_error_says_so_when_it_has_no_suggestions():
 @pytest.mark.parametrize(
     ("expr", "suggestion"),
     [
-        ("a&b", "Use '&&' instead of '&'."),
-        ("a&&b&c", "Use '&&' instead of '&'."),
-        ("a|b", "Use '||' instead of '|'."),
-        ("a||b|c", "Use '||' instead of '|'."),
-        ("~a", "Use '!' instead of '~'."),
+        ("~a", "ROOT has no bitwise '~'. Use '!' if a logical NOT was meant."),
         ("(a:b)+c", "':' separates the expressions of a TTree::Draw"),
     ],
 )
@@ -170,12 +166,24 @@ def test_not_equal_does_not_trigger_the_bang_suggestion():
     assert "Use '~' instead of '!'." not in str(excinfo.value)
 
 
+@pytest.mark.parametrize("expr", ["a & b | c", "a&&b&c", "a||b|c"])
+def test_bitwise_operators_parse_in_root(expr):
+    """ROOT has a bitwise '&' and '|', so they are not mistakes to correct."""
+    formulate.from_root(expr)
+
+
+def test_bitwise_operators_draw_no_suggestion_in_root():
+    with pytest.raises(ParseError) as excinfo:
+        formulate.from_root("(a & b | c")
+    assert "No suggestions available" in str(excinfo.value)
+
+
 def test_several_suggestions_are_reported_together():
     with pytest.raises(ParseError) as excinfo:
-        formulate.from_root("a & b | c")
+        formulate.from_root("(~a:b)")
     message = str(excinfo.value)
-    assert "Use '&&' instead of '&'." in message
-    assert "Use '||' instead of '|'." in message
+    assert "ROOT has no bitwise '~'." in message
+    assert "':' separates the expressions of a TTree::Draw" in message
 
 
 def test_build_parse_error_without_unexpected_input():

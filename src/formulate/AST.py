@@ -6,8 +6,11 @@
 :class:`AST`. Its node types (:class:`Literal`, :class:`Symbol`,
 :class:`UnaryOperator`, :class:`BinaryOperator`, :class:`Matrix` and
 :class:`Call`) are frozen dataclasses that hold *canonical* names rather than
-any one language's spelling: the ROOT ``&&``, the NumExpr ``&`` and the Python
-``&`` all parse to ``BinaryOperator(operator="and", ...)``.
+any one language's spelling: ``TMath::ATan2`` and ``arctan2`` both parse to
+``Call(function="arctan2", ...)``. Where two languages spell *different*
+operations alike, the tree keeps them apart: ROOT's logical ``&&`` parses to
+``BinaryOperator(operator="and", ...)`` and NumExpr's bitwise ``&`` to
+``BinaryOperator(operator="bitand", ...)``.
 
 Rendering that tree back out is the job of :meth:`AST.to_root`,
 :meth:`AST.to_numexpr` and :meth:`AST.to_python`. Each looks its node up in the
@@ -16,6 +19,7 @@ how "this construct has no faithful equivalent here" is expressed, and raises
 ``ValueError`` rather than emitting something subtly different.
 """
 
+import typing
 from abc import ABCMeta, abstractmethod
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -27,11 +31,13 @@ from ._evaluation import _Evaluator
 from ._evaluation import evaluate as _evaluate
 from ._traversal import fold
 from .identifiers import (
+    ARITIES,
     CONSTANTS,
     FUNCTION_DISPLAY_NAMES,
     NUMEXPR_CONSTANTS,
     NUMEXPR_FUNCTIONS,
     NUMEXPR_OPERATOR_SYMBOLS,
+    PYTHON_BINARY_FUNCTIONS,
     PYTHON_CONSTANTS,
     PYTHON_FUNCTIONS,
     PYTHON_OPERATOR_SYMBOLS,
@@ -52,9 +58,10 @@ class _Backend:
     function_prefix: str = ""
     pow_as_operator: bool = False
     unparenthesized_ops: frozenset[str] = frozenset()
-    # Unary operators written as a function call instead of a symbol, mapped to
-    # the function name. Takes precedence over operator_symbols.
+    # Operators written as a function call instead of a symbol, mapped to the
+    # function name. Take precedence over operator_symbols.
     unary_functions: dict[str, str] = field(default_factory=dict)
+    binary_functions: dict[str, str] = field(default_factory=dict)
     index_format: str | None = (
         "python"  # None = forbidden, "root" = [x][y], "python" = [x,y]
     )
@@ -98,6 +105,7 @@ _PYTHON = _Backend(
     function_prefix="np.",
     unparenthesized_ops=frozenset({","}),
     unary_functions=PYTHON_UNARY_FUNCTIONS,
+    binary_functions=PYTHON_BINARY_FUNCTIONS,
     attribute_names=True,
 )
 
@@ -169,7 +177,7 @@ class AST(metaclass=ABCMeta):
     # Unhashable for the same reason: a hash has to agree with an equality that
     # does not exist. `None` rather than a raising method so that the object is
     # honestly not Hashable, as `isinstance(node, Hashable)` reports.
-    __hash__ = None  # type: ignore[assignment]
+    __hash__ = None
 
     def _walk(self) -> Iterator["AST"]:
         """Yield every node in the tree, parents first and left to right.
@@ -232,7 +240,8 @@ class AST(metaclass=ABCMeta):
         """Render the expression as a ROOT ``TTreeFormula`` string.
 
         :raises ValueError: if the expression uses a construct ROOT has no
-            equivalent for, such as ``^`` used as XOR or NumExpr's ``where``.
+            equivalent for, such as ``^`` used as XOR, the bitwise ``~``, or
+            NumExpr's ``where``.
 
         .. code-block:: pycon
 
@@ -261,24 +270,20 @@ class AST(metaclass=ABCMeta):
         """
         return self._to_backend(_PYTHON)
 
-    def evaluate(self, variables: Any = None, *, engine: str = "numpy") -> Any:
-        """Compute the expression's value on arrays.
+    # Any: variables is duck-typed (dict, awkward or structured array), and
+    # the result is whatever array type those inputs produce.
+    def evaluate(
+        self,
+        variables: Any = None,  # noqa: ANN401
+        *,
+        engine: typing.Literal["numpy", "numexpr"] = "numpy",
+    ) -> Any:  # noqa: ANN401
+        """Compute the expression on arrays.
 
         This is :func:`formulate.evaluate` for an expression that has already
-        been parsed; see there for what the engines do and how the operators
-        and functions behave.
-
-        :param variables: what each variable in the expression is bound to:
-            anything that can be indexed by name, such as a ``dict``, a pandas
-            ``DataFrame`` or an awkward record array, in which a dotted name
-            may also be nested. It may be omitted when the expression has no
-            variables.
-        :param engine: ``"numpy"`` (the default) or ``"numexpr"``.
-        :returns: an array, or a tuple of arrays for ROOT's ``a:b``.
-        :raises NameError: if a variable is missing from `variables`.
-        :raises ValueError: if the expression uses something the engine has
-            no equivalent for, or `engine` is not a known engine.
-        :raises ModuleNotFoundError: if the engine's library is not installed.
+        been parsed, which is worth doing when the same expression is computed
+        on many batches of data; see there for the parameters, the result and
+        the errors.
 
         .. code-block:: pycon
 
@@ -355,12 +360,14 @@ class Literal(AST):
     def _format(self, *_parts: str) -> str:
         return str(self.value)
 
-    def _serializer(self, _backend: _Backend) -> Callable[..., str]:
+    def _serializer(self, backend: _Backend) -> Callable[..., str]:
+        # Keep the base parameter name to satisfy LSP (ty's override check).
+        del backend
         text = repr(self.value)
         return lambda: text
 
-    def _evaluator(self, _evaluator: _Evaluator) -> Callable[..., Any]:
-        value = self.value
+    def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:
+        value = evaluator.literal(self.value)
         return lambda: value
 
 
@@ -371,9 +378,17 @@ class Symbol(AST):
     Constants are held under their canonical name (``pi``, ``exp1``) and are
     exactly those names that appear in
     :data:`formulate.identifiers.CONSTANTS`; every other name is a variable.
+
+    ``bare_name`` is the identifier a constant was written as, if it was
+    written as a bare name (``tau`` or ``twopi`` for ``tau``), and None if it
+    was written as a call such as ``TMath::TwoPi()``, or is a variable. It
+    records only whether the constant could have been meant as a variable of
+    that name, which :func:`formulate.evaluate` refuses to guess; nothing
+    else reads it, and every rendering uses the canonical name.
     """
 
     name: str
+    bare_name: str | None = field(default=None, repr=False, kw_only=True)
 
     def _children(self) -> Sequence[AST]:
         return ()
@@ -422,8 +437,9 @@ class UnaryOperator(AST):
     """An operation with a single operand.
 
     ``operator`` is one of the canonical names in
-    :data:`formulate.identifiers.UNARY_OPERATORS`: ``"pos"``, ``"neg"``, or
-    ``"inv"`` for the logical NOT written ``!`` in ROOT and ``~`` in NumExpr.
+    :data:`formulate.identifiers.UNARY_OPERATORS`: ``"pos"``, ``"neg"``,
+    ``"inv"`` for ROOT's logical NOT ``!``, or ``"bitnot"`` for NumExpr's
+    bitwise inversion ``~``.
     """
 
     operator: str
@@ -456,7 +472,7 @@ class BinaryOperator(AST):
 
     ``operator`` is one of the canonical names in
     :data:`formulate.identifiers.BINARY_OPERATORS` — ``"add"``, ``"lt"``,
-    ``"and"`` and so on — never a backend's spelling of it.
+    ``"and"``, ``"bitand"`` and so on — never a backend's spelling of it.
     """
 
     operator: str
@@ -470,6 +486,9 @@ class BinaryOperator(AST):
         return f"{self.operator}({parts[0]}, {parts[1]})"
 
     def _serializer(self, backend: _Backend) -> Callable[..., str]:
+        if (function := backend.binary_functions.get(self.operator)) is not None:
+            name = f"{backend.function_prefix}{function}"
+            return lambda left, right: f"{name}({left}, {right})"
         symbol = backend.operator_symbols.get(self.operator)
         if symbol is None:
             msg = f'Operator "{self.operator}" is not supported in {backend.name}.'
@@ -581,10 +600,27 @@ class Call(AST):
         name = f"{backend.function_prefix}{function_str}"
         return lambda *args: f"{name}({', '.join(args)})"
 
+    def _check_arity(self) -> None:
+        """Raise unless the call has as many arguments as its function takes.
+
+        Every engine checks this before computing anything; see
+        :data:`~formulate.identifiers.ARITIES` for why.
+        """
+        expected = ARITIES[self.function]
+        if len(self.arguments) != expected:
+            display = FUNCTION_DISPLAY_NAMES.get(self.function, self.function)
+            plural = "" if expected == 1 else "s"
+            msg = (
+                f'Function "{display}" takes {expected} argument{plural}, not '
+                f"{len(self.arguments)}."
+            )
+            raise ValueError(msg)
+
     def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:
         function = evaluator.functions.get(self.function)
         if function is None:
             display = FUNCTION_DISPLAY_NAMES.get(self.function, self.function)
             msg = f'Function "{display}" is not supported in {evaluator.name}.'
             raise ValueError(msg)
+        self._check_arity()
         return function

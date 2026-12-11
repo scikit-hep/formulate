@@ -23,8 +23,11 @@ import re
 from hepunits import constants
 from hepunits.units import coulomb, e_SI, electronvolt, joule, kelvin, m, mole, s
 
-UNARY_OPERATORS = {"pos", "neg", "inv"}
-"""Canonical names of the operators a :class:`~formulate.AST.UnaryOperator` may use."""
+UNARY_OPERATORS = {"pos", "neg", "inv", "bitnot"}
+"""Canonical names of the operators a :class:`~formulate.AST.UnaryOperator` may use.
+
+``inv`` is the logical NOT, ROOT's ``!``; ``bitnot`` is the bitwise inversion,
+NumExpr's ``~``."""
 
 BINARY_OPERATORS = {
     "add",
@@ -40,11 +43,16 @@ BINARY_OPERATORS = {
     "neq",
     "and",
     "or",
+    "bitand",
+    "bitor",
     "xor",
     "pow",
     "multi_out",
 }
-"""Canonical names of the operators a :class:`~formulate.AST.BinaryOperator` may use."""
+"""Canonical names of the operators a :class:`~formulate.AST.BinaryOperator` may use.
+
+``and`` and ``or`` are logical, ROOT's ``&&`` and ``||``; ``bitand``, ``bitor``
+and ``xor`` are bitwise, the ``&``, ``|`` and ``^`` of NumExpr."""
 
 COMMON_OPERATOR_SYMBOLS = {
     "pos": "+",
@@ -61,48 +69,65 @@ COMMON_OPERATOR_SYMBOLS = {
     "eq": "==",
     "neq": "!=",
     "pow": "**",
+    "bitand": "&",
+    "bitor": "|",
 }
 """Operator spellings that all three languages agree on."""
 
 NUMEXPR_OPERATOR_SYMBOLS = {
     **COMMON_OPERATOR_SYMBOLS,
+    "bitnot": "~",
+    "xor": "^",
+    # NumExpr has no logical operators. Its bitwise ones are logical on
+    # booleans, which is what the operands of a logical operator almost always
+    # are, so they are the closest spelling there is. On integers they differ:
+    # ROOT reads "!5" as 0, where NumExpr's "~5" is -6.
     "inv": "~",
     "and": "&",
     "or": "|",
-    "xor": "^",
 }
-"""NumExpr's spelling of each operator."""
+"""NumExpr's spelling of each operator. NumExpr has no logical operators, so ``and``,
+``or`` and ``inv`` are written with the bitwise ``&``, ``|`` and ``~``, which agree
+with them only on boolean operands."""
 
 ROOT_OPERATOR_SYMBOLS = {
     **COMMON_OPERATOR_SYMBOLS,
     "inv": "!",
     "and": "&&",
     "or": "||",
-    # xor is not supported since ^ is interpreted as a power operator
+    # There is no "bitnot", since TTreeFormula has no "~", and no "xor", since
+    # it reads "^" as a power operator.
     "multi_out": ":",
 }
-"""ROOT's spelling of each operator. There is no ``xor``, since ROOT reads ``^`` as
-exponentiation."""
+"""ROOT's spelling of each operator. There is no ``bitnot``, since ``TTreeFormula``
+has no ``~``, and no ``xor``, since ROOT reads ``^`` as exponentiation."""
 
 PYTHON_OPERATOR_SYMBOLS = {
-    # "inv" is deliberately absent, and handled by PYTHON_UNARY_FUNCTIONS
-    # instead; see the comment there.
-    **{op: symbol for op, symbol in NUMEXPR_OPERATOR_SYMBOLS.items() if op != "inv"},
+    # The logical "inv", "and" and "or" are deliberately absent, and handled by
+    # PYTHON_UNARY_FUNCTIONS and PYTHON_BINARY_FUNCTIONS instead; see the
+    # comment there.
+    **COMMON_OPERATOR_SYMBOLS,
+    "bitnot": "~",
+    "xor": "^",
     "multi_out": ",",
 }
-"""Python's spelling of each operator. ``inv`` is absent on purpose; see
-:data:`PYTHON_UNARY_FUNCTIONS`."""
+"""Python's spelling of each operator. ``inv``, ``and`` and ``or`` are absent on
+purpose; see :data:`PYTHON_UNARY_FUNCTIONS` and :data:`PYTHON_BINARY_FUNCTIONS`."""
 
 # Operators that Python spells as a function call rather than as a symbol.
 #
-# ROOT's "!" is a logical NOT and NumPy's "~" is a bitwise inversion. They agree
-# on booleans, which is the common case, but not on integers: ROOT reads "!5" as
-# 0 while "~5" is -6 in NumPy. np.logical_not is what ROOT's "!" means for every
-# dtype, and is identical to "~" when the operand is boolean, so it is used
-# unconditionally. (NumExpr needs no such treatment: its "~" has no opcode for
-# anything but booleans, so a mistranslation there fails loudly instead.)
+# ROOT's "!", "&&" and "||" are logical, and NumPy's "~", "&" and "|" are
+# bitwise. They agree on booleans, which is the common case, but not on
+# anything else: ROOT reads "!5" as 0 while "~5" is -6 in NumPy, and "x && y"
+# is defined for floats while "x & y" raises. The np.logical_* functions are
+# what ROOT's operators mean for every dtype, and are identical to the bitwise
+# operators when the operands are boolean, so they are used unconditionally.
 PYTHON_UNARY_FUNCTIONS = {"inv": "logical_not"}
 """Unary operators Python writes as a function call rather than as a symbol. Takes
+precedence over :data:`PYTHON_OPERATOR_SYMBOLS`."""
+
+PYTHON_BINARY_FUNCTIONS = {"and": "logical_and", "or": "logical_or"}
+"""Binary operators Python writes as a function call rather than as a symbol. Takes
 precedence over :data:`PYTHON_OPERATOR_SYMBOLS`."""
 
 # Later on we could add Python libraries as "namespaces" here
@@ -234,6 +259,58 @@ FUNCTION_DISPLAY_NAMES = {
     "tmath_max": "TMath::Max",
 }
 """How to name a function in an error message, where its canonical name is internal."""
+
+ARITIES = {
+    **dict.fromkeys(
+        (
+            "abs",
+            "arccos",
+            "arccosh",
+            "arcsin",
+            "arcsinh",
+            "arctan",
+            "arctanh",
+            "ceil",
+            "conj",
+            "cos",
+            "cosh",
+            "exp",
+            "expm1",
+            "floor",
+            "imag",
+            "length",
+            "log",
+            "log10",
+            "log1p",
+            "log2",
+            "max",
+            "min",
+            "prod",
+            "real",
+            "sin",
+            "sinh",
+            "sqrt",
+            "sum",
+            "tan",
+            "tanh",
+        ),
+        1,
+    ),
+    **dict.fromkeys(
+        ("arctan2", "complex", "contains", "pow", "tmath_max", "tmath_min"), 2
+    ),
+    "where": 3,
+}
+"""How many arguments each function takes, for every function that
+:func:`formulate.evaluate` can compute with either engine.
+
+Checked before anything is computed. A NumPy ufunc would otherwise take an
+extra argument as the array to write its result into, so ``sqrt(x, y)`` would
+overwrite ``y``, and NumExpr's own errors for a wrong count name its opcodes
+rather than the function. NumExpr's reductions take an optional axis, which is
+not accepted here: which axes are reduced is fixed, as in ROOT. Converting an
+expression does not check this table, so a function missing from it can still
+be translated with any number of arguments."""
 
 # https://numexpr.readthedocs.io/en/latest/user_guide.html#supported-functions
 NUMEXPR_FUNCTIONS = {

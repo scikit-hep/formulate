@@ -18,7 +18,7 @@ from formulate.cli import main, parse_args
         ),
         (
             ["--from-numexpr", "(A & B) | sqrt(A)", "--to-root"],
-            "((A && B) || TMath::Sqrt(A))",
+            "((A & B) | TMath::Sqrt(A))",
         ),
         (["--from-root", "TMath::Sqrt(A)", "--to-python"], "np.sqrt(A)"),
         (["--from-numexpr", "sqrt(A)", "--to-numexpr"], "sqrt(A)"),

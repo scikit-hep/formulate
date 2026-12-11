@@ -8,8 +8,9 @@ Common Issues
 
 ``a % b`` is valid in both languages, and formulate converts it in either
 direction without complaint. The two engines do not compute the same thing,
-however, so this is the one conversion that can silently change the meaning of
-an expression.
+however, so this conversion can silently change the meaning of an expression.
+It is one of two documented exceptions to formulate's rule of raising rather
+than approximating; the other is :ref:`issues-logical-bitwise`.
 
 ROOT's ``TTreeFormula`` truncates both operands to integers and then applies
 C's ``%``, whose result takes the sign of the *dividend*. numexpr (and NumPy)
@@ -85,10 +86,12 @@ Reductions of a scalar branch reduce the whole array
 
 When formulate :doc:`evaluates <evaluation>` an expression, ``Sum$``,
 ``Min$``, ``Max$``, ``Length$`` (and NumExpr's ``sum``, ``prod``, ``min`` and
-``max``) work along the *last* axis of an array. For a jagged or 2-D branch
-that is per entry, which is what ROOT does. For a 1-D array, the last axis is
-the entries themselves, so the whole array is reduced to one value, which is
-what NumExpr does:
+``max``) reduce every axis of an array but the first, which is the entries.
+For a jagged, 2-D or more deeply nested branch, such as a
+``vector<vector<double>>``, that reduces each entry to one value, taking in
+all of its values however they are nested, which is what ROOT does. A 1-D
+array has no axis but the entries themselves, so the whole array is reduced
+to one value, which is what NumExpr does:
 
 .. jupyter-execute::
 
@@ -106,6 +109,33 @@ different when evaluated by formulate. There is rarely a reason to write one,
 since the reduction does nothing in ROOT; drop it, or reshape the array to one
 column (``s[:, np.newaxis]``) if ROOT's result is what you want.
 
+.. _issues-nan-min-max:
+
+``Min$`` and ``Max$`` skip NaN, which ROOT does not
+---------------------------------------------------------------------------
+
+ROOT's ``Min$`` and ``Max$`` compare each value with the smallest (or
+largest) so far, and every comparison with NaN is false, so what a NaN in an
+entry does depends on where it is: ``Min$`` of ``[1, nan, 0.5]`` is 0.5, and
+of ``[nan, 2]`` is NaN. There is no rule to reproduce there, so when
+formulate :doc:`evaluates <evaluation>` ``min``, ``max``, ``Min$`` or
+``Max$``, it skips NaN, as ``np.fmin`` does, in both engines and whether the
+data is a NumPy or an awkward array. An entry of nothing but NaN gives NaN,
+and an entry of nothing at all gives 0, as in ROOT:
+
+.. jupyter-execute::
+
+   import awkward as ak
+
+   nan = float("nan")
+   v = ak.Array([[nan, 2.0], [1.0, nan], [nan, nan], []])
+   print(formulate.evaluate("Min$(v)", {"v": v}, syntax="root"))
+
+``Sum$`` and ``prod`` do not skip anything: a NaN in an entry makes its sum
+NaN, as in ROOT. Only floating-point NaN is skipped: of complex numbers, which
+ROOT does not have, a NaN is skipped in a NumPy array but not in an awkward
+one.
+
 .. _issues-engines:
 
 The two evaluation engines do not accept or compute the same things
@@ -116,35 +146,155 @@ The two evaluation engines do not accept or compute the same things
 **They support different expressions.** The ``"numexpr"`` engine evaluates
 what :meth:`~formulate.AST.AST.to_numexpr` renders, so anything that does not
 convert to NumExpr -- indexing, ``Length$``, ``a:b``, ``TMath::Min`` -- is
-refused, as are reductions of an array with more than one dimension. The
-``"numpy"`` engine has no equivalent for the ROOT-only ``TMath`` functions or
-for NumExpr's ``contains``, which the ``"numexpr"`` engine does run. This is
-intended: each engine does what its library can do faithfully, and raises
+refused. The ``"numpy"`` engine has no equivalent for the ROOT-only ``TMath``
+functions or for NumExpr's ``contains``, which the ``"numexpr"`` engine does
+run. This is intended: each engine does what its library can do faithfully, and raises
 ``ValueError`` for the rest.
 
-**They can compute different results for integers.** The ``"numpy"`` engine
-fixes the meaning of the operators that ROOT and NumExpr disagree on: logical
-operators are always logical, and ``**`` is always computed in floating point.
-The ``"numexpr"`` engine leaves the expression to NumExpr, where ``&``, ``|``,
-``^`` and ``~`` are bitwise on integers and an integer raised to a negative
-integer power is an error. On booleans and floating-point numbers the two
-agree:
+**NumExpr can only reduce as its last step.** In the ``"numexpr"`` engine, a
+reduction (``sum``, ``prod``, ``min``, ``max``, or ROOT's ``Sum$``, ``Min$`` and
+``Max$``) has to be the outermost operation: ``sum(x * 2)`` works, while
+``sum(x) + 1`` or ``Sum$(v) > 2`` raises ``ValueError`` and suggests the
+``"numpy"`` engine. NumExpr computes the reduction's argument, and the reduction
+itself is the ``"numpy"`` engine's, so it gives the same result from either
+engine: one value per entry of a 2-D, jagged or nested array, booleans counted,
+missing values skipped, and an empty array or entry reduced as ROOT reduces
+one:
 
 .. jupyter-execute::
 
-   n = np.array([1, 2, 4])
-   print(formulate.evaluate("!n", {"n": n}, syntax="root"))
-   print(formulate.evaluate("!n", {"n": n}, syntax="root", engine="numexpr"))
+   v = ak.Array([[0.5, 1.5, 2.5], [], [3.0, None]])
+   print(formulate.evaluate("sum(v > 1)", {"v": v}, engine="numexpr"))
 
-If an expression applies logical operators to integer branches, compare them
-explicitly (``n != 0``) or use the default engine.
+**NumExpr limits how deeply an expression nests.** NumExpr compiles the
+expression with Python's own parser, which allows only so many nested
+parentheses, and :meth:`~formulate.AST.AST.to_numexpr` writes every operation
+in parentheses of its own. A sum of a couple of hundred terms is already too
+deep; the ``"numexpr"`` engine then raises ``ValueError``, and the ``"numpy"``
+engine, which has no such limit, is the way out.
+
+**They can compute different results.** The ``"numpy"`` engine fixes the
+meaning of the operators ROOT and NumExpr spell differently, so an expression
+means the same thing whichever syntax it was written in. The ``"numexpr"``
+engine leaves the expression to NumExpr, which has its own rules. The bitwise
+operators of NumExpr syntax agree, since there both engines run NumExpr's
+own: ``&``, ``|``, ``^`` and ``~`` are bitwise on integers and logical on
+booleans, and ``(flags & 4) != 0`` tests a bit in either. The engines differ
+in three places, the last two in either syntax:
+
+* ROOT's ``&&``, ``||`` and ``!`` are logical in the ``"numpy"`` engine. NumExpr
+  has no logical operators, so the ``"numexpr"`` engine runs them as the bitwise
+  ``&``, ``|`` and ``~`` (see :ref:`issues-logical-bitwise`), which agree only
+  on booleans. On integers ``!n`` is ``-n - 1`` there, and on floating-point
+  numbers NumExpr has no bitwise operations at all and raises
+  ``NotImplementedError``:
+
+  .. jupyter-execute::
+
+     n = np.array([1, 2, 4])
+     print(formulate.evaluate("!n", {"n": n}, syntax="root"))
+     print(formulate.evaluate("!n", {"n": n}, syntax="root", engine="numexpr"))
+
+     try:
+         formulate.evaluate(
+             "!x", {"x": np.array([0.5, 1.5])}, syntax="root", engine="numexpr"
+         )
+     except NotImplementedError as error:
+         print("NotImplementedError:", error)
+
+* Booleans in arithmetic count as 0 and 1 in the ``"numpy"`` engine, as in
+  ROOT. NumExpr adds them as a logical OR, so ``(a > 1) + (b > 1)`` is a
+  boolean there rather than a count, and it has no subtraction or negation of
+  booleans, which raise ``NotImplementedError``. Multiplying a boolean by a
+  number works in both.
+* ``**`` is always computed in floating point in the ``"numpy"`` engine, so
+  ``n ** -1`` is a fraction. NumExpr keeps integers integral and refuses to
+  raise one to a negative integer power.
+
+If an expression applies logical operators to numbers, or does arithmetic on
+booleans, compare explicitly (``n != 0``, ``where(a > 1, 1, 0)``) or use the
+default engine.
+
+.. _issues-engine-types:
+
+**They mostly agree on types, but not everywhere.** Both engines convert
+their inputs to the types NumExpr computes in, and type literals as NumExpr
+does (see :ref:`evaluation-types`), so an expression of one variable gives
+the same type from both. They still differ in a few places:
+
+* An integer combined with a ``float32`` is ``float64`` in the ``"numpy"``
+  engine, which is NumPy's rule, and ``float32`` in NumExpr, which cannot hold
+  every ``int32`` exactly. A boolean is not affected: next to a float it is
+  left as it is, so ``(pt > 20) * pt`` keeps the type of ``pt`` in both.
+* A function NumExpr computes in floating point only gives ``float64`` for a
+  boolean argument in the ``"numpy"`` engine, and ``float32`` in NumExpr.
+* ``abs`` of a complex number is real in the ``"numpy"`` engine, and a complex
+  number with no imaginary part in NumExpr.
+* NumExpr converts the argument of ``real``, ``imag`` and ``conj`` to a
+  complex number first, so ``real(n)`` is ``float64`` there for an integer
+  ``n``, and ``conj(x)`` is ``complex128`` for a floating-point ``x``. The
+  ``"numpy"`` engine keeps the argument's type, but for a boolean argument,
+  where it follows NumPy: ``conj(b)`` is ``int8``, and ``real(b)`` and
+  ``imag(b)`` are booleans, where NumExpr gives ``complex128`` and
+  ``float64``.
+* The ``"numpy"`` engine compares complex numbers with ``<``, ``>``, ``<=``
+  and ``>=`` lexicographically, real part first, which is NumPy's rule;
+  NumExpr has no such comparisons and raises ``NotImplementedError``. ``min``
+  and ``max`` of complex numbers are lexicographic in both engines, since
+  both reduce with NumPy. ROOT has no complex numbers at all.
+
+.. _issues-fixed-size:
+
+Fixed-size branches broadcast from the last axis
+---------------------------------------------------------------------------
+
+A branch with a fixed number of values per entry, such as uproot's
+``N * 3 * float64``, comes out of uproot as a rectangular 2-D array, with either
+library. Evaluation reads its first axis as the entries, as it does for a
+jagged array, so reductions and indexing are per entry and match ROOT. Combining
+it with a per-entry scalar branch is different, though: NumPy broadcasts from
+the *last* axis, not the first, and so does awkward for a fixed-size dimension.
+Usually the shapes do not fit and NumPy says so:
+
+.. jupyter-execute::
+
+   fixed = np.ones((4, 3))
+   w = np.arange(4.0)
+
+   try:
+       formulate.evaluate("fixed * w", {"fixed": fixed, "w": w})
+   except ValueError as error:
+       print("ValueError:", error)
+
+But when the number of entries happens to equal the size of each entry, the
+shapes fit, and the scalar branch is lined up with the positions *within* each
+entry instead of with the entries, silently giving a wrong answer. Here the
+second entry of ``fixed`` should be compared with 2, but is compared with 0 and
+2 in turn:
+
+.. jupyter-execute::
+
+   fixed = np.array([[1, 5], [1, 5]])
+   w = np.array([0, 2])
+   print(formulate.evaluate("fixed > w", {"fixed": fixed, "w": w}))
+
+Converting the fixed-size array to a jagged one with ``ak.from_regular`` makes
+it broadcast per entry, as ROOT does:
+
+.. jupyter-execute::
+
+   import awkward as ak
+
+   jagged = ak.from_regular(fixed)
+   print(formulate.evaluate("fixed > w", {"fixed": jagged, "w": w}))
 
 Constructs with no equivalent raise rather than approximating
 ---------------------------------------------------------------------------
 
-``%`` above is the exception. Everything else that cannot be expressed in the
-target language raises ``ValueError`` instead of producing something subtly
-different:
+``%`` above is one exception, and ROOT's logical operators in numexpr (see
+:ref:`issues-logical-bitwise`) are the other. Everything else that cannot be
+expressed in the target language raises ``ValueError`` instead of producing
+something subtly different:
 
 .. code-block:: pycon
 
@@ -155,7 +305,7 @@ different:
    >>> formulate.from_numexpr("where(a, b, c)").to_root()
    ValueError: Function "where" is not supported in ROOT.
 
-Two that are easy to trip over:
+Some that are easy to trip over:
 
 * ``TMath::Min(a, b)`` and ``TMath::Max(a, b)`` are element-wise, whereas
   numexpr's ``min`` and ``max`` reduce a single array. They convert to
@@ -194,25 +344,107 @@ things is worth knowing about when reading a converted expression:
 ROOT has no XOR operator at all, since it spells exponentiation with ``^``, so
 a numexpr expression using XOR cannot be converted.
 
-.. _issues-logical-binding:
+The same goes for :func:`formulate.evaluate`, which reads a string as NumExpr
+unless told otherwise. XOR is only defined for integers and booleans, so a
+ROOT-style power of a floating-point branch raises, with either engine, rather
+than computing something else:
 
-Logical operators bind differently in the two languages
+.. jupyter-execute::
+
+   try:
+       formulate.evaluate("x^2", {"x": np.array([1.5, 2.0])})
+   except TypeError as error:
+       print("TypeError:", error)
+
+   print(formulate.evaluate("x^2", {"x": np.array([1.5, 2.0])}, syntax="root"))
+
+On integers, though, ``n^2`` is a valid XOR and nothing can flag it; pass
+``syntax="root"`` for an expression written for ROOT.
+
+.. _issues-logical-bitwise:
+
+Logical and bitwise operators are different operations
 ---------------------------------------------------------------------------
 
-ROOT's ``&&`` and ``||`` are logical operators and bind *looser* than a
-comparison, as in C. numexpr's ``&`` and ``|`` are bitwise and bind *tighter*
-than a comparison, as in Python. Each parser follows its own language, so the
-same-looking expression is grouped differently:
+ROOT's ``&&``, ``||`` and ``!`` are logical: any nonzero number counts as true.
+numexpr's ``&``, ``|`` and ``~`` are NumPy's bitwise operators, which happen to
+be logical on booleans but are bitwise on integers (and are not defined on
+floats at all). formulate parses the two families to different operators and
+converts each to its own kind, so a bit mask survives conversion:
 
-.. code-block:: pycon
+.. jupyter-execute::
 
-   >>> formulate.from_root("a && b < c").to_root()
-   '(a && (b < c))'
-   >>> formulate.from_numexpr("a & b < c").to_numexpr()
-   '((a & b) < c)'
+   import formulate
 
-This is why ``a < b & c < d`` is rejected in numexpr: ``&`` binds tighter, so
-it parses as the chained comparison ``a < (b & c) < d``, which is not
+   print(formulate.from_numexpr("(flags & 4) != 0").to_root())
+
+Writing that ``&`` as ROOT's ``&&`` would only test whether ``flags`` is
+nonzero, selecting every nonzero value rather than those with bit 2 set. ROOT's
+``TTreeFormula`` has a bitwise ``&`` and ``|`` of its own, so the conversion is
+exact, with two limitations:
+
+* ROOT has **no bitwise NOT**. ``~flags`` cannot be converted, and raises
+  rather than becoming ``!flags``, which is ``0`` for every nonzero value:
+
+  .. jupyter-execute::
+
+     try:
+         formulate.from_numexpr("~flags").to_root()
+     except ValueError as error:
+         print(error)
+
+* ``TTreeFormula`` converts the operands of ``&`` and ``|`` to unsigned 64-bit
+  integers before combining them, so it agrees with numexpr only on
+  **non-negative** integers. Fractional operands are truncated, where numexpr
+  rejects them; negative operands give platform-dependent results.
+
+**The other direction is the second documented exception to "no approximations".**
+numexpr has no logical operators, so ROOT's ``&&``, ``||`` and ``!`` are
+written with numexpr's ``&``, ``|`` and ``~``. This is exact on booleans, which
+is what ``&&`` and ``||`` almost always combine:
+
+.. jupyter-execute::
+
+   print(formulate.from_root("(pt > 20) && !(abs(eta) > 2.4)").to_numexpr())
+
+On numbers, however, the two disagree. ROOT's ``n && 4`` is ``1`` whenever
+``n`` is nonzero, while numexpr's ``n & 4`` is a bit mask, and ROOT's ``!n`` is
+``0`` or ``1`` while numexpr's ``~n`` is ``-n - 1``. formulate cannot tell from
+the expression what type a variable will have at evaluation time, and refusing
+every ``&&`` would make the most common ROOT cuts unconvertible, so it converts
+them and leaves this to you: if a ROOT expression applies a logical operator
+directly to a number, compare it with zero first (``(n != 0) && (m != 0)``),
+which converts exactly.
+
+The same applies to a round trip. Once converted, the operator *is* numexpr's
+bitwise one, so ROOT → numexpr → ROOT turns ``a && b`` into ``a & b`` (the same
+value on booleans), and cannot bring ``!a`` back at all.
+
+``to_python()`` is not affected: NumPy has logical functions, so ROOT's
+``&&``, ``||`` and ``!`` render as ``np.logical_and``, ``np.logical_or`` and
+``np.logical_not``, which are exact for every type.
+
+.. _issues-logical-binding:
+
+``&`` and ``|`` bind differently in the two languages
+---------------------------------------------------------------------------
+
+numexpr's ``&`` and ``|`` bind *tighter* than a comparison, as in Python.
+ROOT's ``&`` and ``|`` bind *looser*, as in C++, and its logical ``&&`` and
+``||`` looser still. Each parser follows its own language, so the same-looking
+expression is grouped differently:
+
+.. jupyter-execute::
+
+   print(formulate.from_numexpr("flags & 4 == 4").to_numexpr())
+   print(formulate.from_root("flags & 4 == 4").to_root())
+   print(formulate.from_root("a && b < c").to_root())
+
+Output is fully parenthesized, so a converted expression keeps the grouping of
+the language it was read from.
+
+This is also why ``a < b & c < d`` is rejected in numexpr: ``&`` binds tighter,
+so it parses as the chained comparison ``a < (b & c) < d``, which is not
 supported. Write ``(a < b) & (c < d)`` instead.
 
 .. _issues-constants-round-trip:
