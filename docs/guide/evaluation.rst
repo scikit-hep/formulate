@@ -29,10 +29,10 @@ languages (see :doc:`issues`):
 
    formulate.evaluate("px > 2 && TMath::Sqrt(py) < 2.5", data, syntax="root")
 
-``variables`` can be anything indexed by name: a ``dict``, a pandas
-``DataFrame`` or an awkward record array. Lists are converted to NumPy arrays,
-and a dotted ROOT branch name such as ``branch.leaf`` is looked up as written.
-It may be left out altogether when the expression has no variables. A result
+``variables`` can be anything indexed by name: a ``dict`` of arrays, an
+awkward record array or a NumPy structured array. Lists are converted to NumPy
+arrays, and a dotted ROOT branch name such as ``branch.leaf`` is looked up as
+written. It may be left out altogether when the expression has no variables. A result
 that would be a scalar comes back as a zero-dimensional array, as it does from
 NumExpr:
 
@@ -59,9 +59,30 @@ An expression computes the same thing whichever language it was written in;
 only the parsing differs. Where ROOT and NumExpr would disagree, evaluation
 picks one meaning and keeps it:
 
-* ``&&``, ``||`` and ``!`` (ROOT) and ``&``, ``|``, ``^`` and ``~`` (NumExpr)
-  are **logical** operations, so ``!5`` is ``False`` rather than NumExpr's
-  bitwise ``-6``.
+* ``&&``, ``||`` and ``!`` (ROOT) are **logical** operations, so ``!5`` is
+  ``False``. ``&``, ``|``, ``^`` and ``~`` (NumExpr) are **bitwise**, as they
+  are in NumExpr, so a bit mask tests a bit. On booleans the two families
+  agree:
+
+  .. jupyter-execute::
+
+     flags = np.array([1, 4, 5, 8])
+     print(formulate.evaluate("(flags & 4) != 0", {"flags": flags}))
+     print(formulate.evaluate("flags && 4", {"flags": flags}, syntax="root"))
+
+  NumExpr's ``^`` is XOR, so it is not defined for floating-point numbers,
+  and a ``TypeError`` suggests ``**``, or ``syntax="root"``, where ``^`` is a
+  power.
+* **Booleans count as 0 and 1** in arithmetic (``+``, ``-``, ``*``, ``/``,
+  ``%``, ``**`` and the unary signs), as they do in ROOT, so adding passed
+  cuts counts them. NumPy alone would add booleans as a logical OR, and refuse
+  to subtract or negate them:
+
+  .. jupyter-execute::
+
+     formulate.evaluate("(px > 2) + (py > 2)", data)
+
+  Logical, bitwise and comparison operators keep booleans as they are.
 * ``**`` computes in **floating point**. Integer and boolean bases are
   promoted, so ``n ** -1`` is a fraction, as in ROOT, where NumPy alone would
   refuse:
@@ -90,8 +111,13 @@ picks one meaning and keeps it:
      formulate.evaluate("px : px + py", data, syntax="root")
 
 These hold for the default engine. The ``"numexpr"`` engine hands the
-expression to NumExpr, and NumExpr's own rules apply instead; see
-:ref:`issues-engines`.
+expression to NumExpr, and NumExpr's own rules apply instead, which differ for
+ROOT's logical operators on numbers, for booleans in arithmetic and for
+``**`` with integers; see :ref:`issues-engines`.
+
+A name the expression reads as a constant, such as ``pi`` or ``tau``, cannot
+also be a variable: if ``variables`` has a value for it, evaluation raises
+``ValueError`` rather than silently using the constant.
 
 Engines
 ------------------
@@ -99,18 +125,18 @@ Engines
 ``engine=`` picks what does the computing:
 
 ``"numpy"`` (the default)
-   Applies a NumPy function at each node of the expression. Any array NumPy
-   dispatches to works, which includes awkward arrays, jagged ones too, and
-   pandas columns. It supports everything below.
+   Applies a NumPy function at each node of the expression. NumPy arrays and
+   awkward arrays, jagged ones too, both work. It supports everything below.
 
 ``"numexpr"``
    Renders the expression with :meth:`~formulate.AST.AST.to_numexpr` and passes
    the string to NumExpr, which evaluates it in one multithreaded pass without
    allocating an array for every intermediate result. On large, flat arrays it
    is faster and uses less memory. It supports only what ``to_numexpr()`` can
-   render, so no indexing, ``Length$`` or ``a:b``, and it refuses reductions
-   when any input has more than one dimension, because NumExpr would reduce the
-   whole array rather than each entry.
+   render, so no indexing, ``Length$`` or ``a:b``. NumExpr can only reduce as
+   the last step, so ``sum(x)`` is accepted but ``sum(x) + 1`` is not, and the
+   engine refuses reductions of an input with more than one dimension, because
+   NumExpr would reduce the whole array rather than each entry.
 
    Awkward arrays work here too, jagged ones included: they are passed to
    awkward's ``ak.numexpr.evaluate``, which runs NumExpr on the values and
@@ -158,7 +184,9 @@ that gives one value per entry:
    print(formulate.evaluate("Sum$(pt)", events, syntax="root"))
    print(formulate.evaluate("Length$(pt)", events, syntax="root"))
 
-``Min$`` and ``Max$`` of an empty entry are 0, as they are in ROOT:
+``Min$`` and ``Max$`` of an empty entry are 0, as they are in ROOT. An entry
+that is missing altogether, ``None`` in awkward, stays missing, as it does for
+``Sum$`` and ``Length$``:
 
 .. jupyter-execute::
 
@@ -186,6 +214,14 @@ On a 1-D array, the last axis is the only axis, so a reduction totals the whole
 array, as NumExpr's ``sum`` does. That is *not* what ROOT does with a scalar
 branch; see :ref:`issues-scalar-reductions`.
 
+Jagged data has to be in an awkward array. uproot's ``library="np"`` gives a
+jagged branch as a NumPy array of Python objects, one array per entry, which
+NumPy cannot compute on per entry; evaluation refuses it with a ``TypeError``.
+Read the branch with ``library="ak"`` instead, or convert it with
+``ak.Array``. A fixed-size branch, such as uproot's ``N * 3 * float64``, comes
+out of either library as a rectangular array, which mostly works but does not
+broadcast the way a jagged one does; see :ref:`issues-fixed-size`.
+
 Errors
 ------------------
 
@@ -200,12 +236,18 @@ is reported at once:
        print(error)
 
 The whole expression is also checked against the engine first, so something it
-cannot compute raises ``ValueError`` without any array work having been done:
+cannot compute, or a function called with the wrong number of arguments,
+raises ``ValueError`` without any array work having been done:
 
 .. jupyter-execute::
 
    try:
        formulate.evaluate("TMath::Erf(px)", data, syntax="root")
+   except ValueError as error:
+       print(error)
+
+   try:
+       formulate.evaluate("sqrt(px, py)", data)
    except ValueError as error:
        print(error)
 

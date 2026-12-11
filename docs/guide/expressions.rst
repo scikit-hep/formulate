@@ -701,8 +701,14 @@ It does not support the ROOT-specific ``TMath`` functions, or NumExpr's
 ``contains``; those raise ``ValueError``. Reductions work per entry on 2-D and
 jagged arrays, as in ROOT; see :doc:`evaluation`.
 
-The ``"numexpr"`` engine supports exactly what converts to NumExpr: the NumExpr
-column of every table on this page.
+The ``"numexpr"`` engine supports what converts to NumExpr: the NumExpr column
+of every table on this page, with a reduction only as the outermost operation
+(see :ref:`issues-engines`).
+
+In both engines every function takes a fixed number of arguments, and a call
+with any other number raises ``ValueError`` before anything is computed. The
+reductions take exactly one: NumExpr's optional axis argument is not accepted,
+since the axis is always the last one.
 
 Inspecting an expression
 --------------------------------------

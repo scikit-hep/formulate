@@ -87,7 +87,6 @@ rather than the function. NumExpr's reductions take an optional axis, which is
 not accepted here: the axis is always the last one, as in ROOT.
 """
 
-
 _XOR_HINT = (
     "'^' is XOR in NumExpr syntax, which is only defined for integers and "
     "booleans; use '**' for powers, or pass syntax='root', where '^' is a power."
@@ -396,8 +395,8 @@ def _index(array: Any, *indices: int) -> Any:
 def _as_array(value: Any) -> Any:
     """`value` as something NumPy's functions will treat as an array.
 
-    Arrays of any library NumPy dispatches to -- NumPy's own, awkward, pandas
-    -- are passed through untouched. Anything else, a list in particular, is
+    Arrays of any library NumPy dispatches to, such as NumPy's own and
+    awkward, are passed through untouched. Anything else, a list in particular, is
     converted, since `[1, 2] + [3]` would otherwise concatenate.
     """
     np = extras.numpy()

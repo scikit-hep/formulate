@@ -123,22 +123,107 @@ for NumExpr's ``contains``, which the ``"numexpr"`` engine does run. This is
 intended: each engine does what its library can do faithfully, and raises
 ``ValueError`` for the rest.
 
-**They can compute different results for integers.** The ``"numpy"`` engine
-fixes the meaning of the operators that ROOT and NumExpr disagree on: logical
-operators are always logical, and ``**`` is always computed in floating point.
-The ``"numexpr"`` engine leaves the expression to NumExpr, where ``&``, ``|``,
-``^`` and ``~`` are bitwise on integers and an integer raised to a negative
-integer power is an error. On booleans and floating-point numbers the two
-agree:
+**NumExpr can only reduce as its last step.** In the ``"numexpr"`` engine, a
+reduction (``sum``, ``prod``, ``min``, ``max``, or ROOT's ``Sum$``, ``Min$`` and
+``Max$``) has to be the outermost operation: ``sum(x * 2)`` works, while
+``sum(x) + 1`` or ``Sum$(v) > 2`` raises ``ValueError`` and suggests the
+``"numpy"`` engine. A reduction of an empty array gives what the ``"numpy"``
+engine gives, 0, or 1 for ``prod``, even though NumExpr alone returns an empty
+array.
+
+**NumExpr limits how deeply an expression nests.** NumExpr compiles the
+expression with Python's own parser, which allows only so many nested
+parentheses, and :meth:`~formulate.AST.AST.to_numexpr` writes every operation
+in parentheses of its own. A sum of a couple of hundred terms is already too
+deep; the ``"numexpr"`` engine then raises ``ValueError``, and the ``"numpy"``
+engine, which has no such limit, is the way out.
+
+**They can compute different results.** The ``"numpy"`` engine fixes the
+meaning of the operators ROOT and NumExpr spell differently, so an expression
+means the same thing whichever syntax it was written in. The ``"numexpr"``
+engine leaves the expression to NumExpr, which has its own rules. For
+expressions written in NumExpr syntax the two agree, since there both engines
+run NumExpr's operators: ``&``, ``|``, ``^`` and ``~`` are bitwise on integers
+and logical on booleans, and ``(flags & 4) != 0`` tests a bit in either. They
+differ in three places:
+
+* ROOT's ``&&``, ``||`` and ``!`` are logical in the ``"numpy"`` engine. NumExpr
+  has no logical operators, so the ``"numexpr"`` engine runs them as the bitwise
+  ``&``, ``|`` and ``~`` (see :ref:`issues-logical-bitwise`), which agree only
+  on booleans. On integers ``!n`` is ``-n - 1`` there, and on floating-point
+  numbers NumExpr has no bitwise operations at all and raises
+  ``NotImplementedError``:
+
+  .. jupyter-execute::
+
+     n = np.array([1, 2, 4])
+     print(formulate.evaluate("!n", {"n": n}, syntax="root"))
+     print(formulate.evaluate("!n", {"n": n}, syntax="root", engine="numexpr"))
+
+     try:
+         formulate.evaluate(
+             "!x", {"x": np.array([0.5, 1.5])}, syntax="root", engine="numexpr"
+         )
+     except NotImplementedError as error:
+         print("NotImplementedError:", error)
+
+* Booleans in arithmetic count as 0 and 1 in the ``"numpy"`` engine, as in
+  ROOT. NumExpr adds them as a logical OR, so ``(a > 1) + (b > 1)`` is a
+  boolean there rather than a count, and it has no subtraction or negation of
+  booleans, which raise ``NotImplementedError``. Multiplying a boolean by a
+  number works in both.
+* ``**`` is always computed in floating point in the ``"numpy"`` engine, so
+  ``n ** -1`` is a fraction. NumExpr keeps integers integral and refuses to
+  raise one to a negative integer power.
+
+If an expression applies logical operators to numbers, or does arithmetic on
+booleans, compare explicitly (``n != 0``, ``where(a > 1, 1, 0)``) or use the
+default engine.
+
+.. _issues-fixed-size:
+
+Fixed-size branches broadcast from the last axis
+---------------------------------------------------------------------------
+
+A branch with a fixed number of values per entry, such as uproot's
+``N * 3 * float64``, comes out of uproot as a rectangular 2-D array, with either
+library. Evaluation reads its first axis as the entries, as it does for a
+jagged array, so reductions and indexing are per entry and match ROOT. Combining
+it with a per-entry scalar branch is different, though: NumPy broadcasts from
+the *last* axis, not the first, and so does awkward for a fixed-size dimension.
+Usually the shapes do not fit and NumPy says so:
 
 .. jupyter-execute::
 
-   n = np.array([1, 2, 4])
-   print(formulate.evaluate("!n", {"n": n}, syntax="root"))
-   print(formulate.evaluate("!n", {"n": n}, syntax="root", engine="numexpr"))
+   fixed = np.ones((4, 3))
+   w = np.arange(4.0)
 
-If an expression applies logical operators to integer branches, compare them
-explicitly (``n != 0``) or use the default engine.
+   try:
+       formulate.evaluate("fixed * w", {"fixed": fixed, "w": w})
+   except ValueError as error:
+       print("ValueError:", error)
+
+But when the number of entries happens to equal the size of each entry, the
+shapes fit, and the scalar branch is lined up with the positions *within* each
+entry instead of with the entries, silently giving a wrong answer. Here the
+second entry of ``fixed`` should be compared with 2, but is compared with 0 and
+2 in turn:
+
+.. jupyter-execute::
+
+   fixed = np.array([[1, 5], [1, 5]])
+   w = np.array([0, 2])
+   print(formulate.evaluate("fixed > w", {"fixed": fixed, "w": w}))
+
+Converting the fixed-size array to a jagged one with ``ak.from_regular`` makes
+it broadcast per entry, as ROOT does:
+
+.. jupyter-execute::
+
+   import awkward as ak
+
+   jagged = ak.from_regular(fixed)
+   print(formulate.evaluate("fixed > w", {"fixed": jagged, "w": w}))
 
 Constructs with no equivalent raise rather than approximating
 ---------------------------------------------------------------------------
@@ -195,6 +280,23 @@ things is worth knowing about when reading a converted expression:
 
 ROOT has no XOR operator at all, since it spells exponentiation with ``^``, so
 a numexpr expression using XOR cannot be converted.
+
+The same goes for :func:`formulate.evaluate`, which reads a string as NumExpr
+unless told otherwise. XOR is only defined for integers and booleans, so a
+ROOT-style power of a floating-point branch raises, with either engine, rather
+than computing something else:
+
+.. jupyter-execute::
+
+   try:
+       formulate.evaluate("x^2", {"x": np.array([1.5, 2.0])})
+   except TypeError as error:
+       print("TypeError:", error)
+
+   print(formulate.evaluate("x^2", {"x": np.array([1.5, 2.0])}, syntax="root"))
+
+On integers, though, ``n^2`` is a valid XOR and nothing can flag it; pass
+``syntax="root"`` for an expression written for ROOT.
 
 .. _issues-logical-bitwise:
 

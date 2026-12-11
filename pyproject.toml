@@ -205,7 +205,7 @@ flake8-unused-arguments.ignore-variadic-names = true
 "tests/**" = ["ANN"]
 "noxfile.py" = ["ANN"]
 # Evaluation is duck-typed over array libraries it does not import (NumPy,
-# awkward, pandas), so its values are genuinely `Any`.
+# awkward), so its values are genuinely `Any`.
 "src/formulate/_evaluation.py" = ["ANN401"]
 
 

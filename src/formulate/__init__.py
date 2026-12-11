@@ -131,21 +131,21 @@ def evaluate(
         according to `syntax`, or as already returned by :func:`from_root` or
         :func:`from_numexpr`.
     :param variables: what each variable in the expression is bound to:
-        anything that can be indexed by name, such as a ``dict`` of arrays, a
-        pandas ``DataFrame`` or an awkward record array. Lists are converted
+        anything that can be indexed by name, such as a ``dict`` of arrays, an
+        awkward record array or a NumPy structured array. Lists are converted
         to NumPy arrays. It may be omitted when the expression has no
         variables.
     :param syntax: the language a string `expression` is written in,
         ``"numexpr"`` or ``"root"``. It matters: ``a^b`` is XOR in one and a
         power in the other. Ignored when `expression` is already parsed.
     :param engine: what computes the result. ``"numpy"`` applies NumPy
-        functions node by node, and works on any array NumPy dispatches to,
-        awkward and pandas included. ``"numexpr"`` passes the expression to
-        NumExpr, which is faster and uses less memory on large flat arrays,
-        but supports fewer expressions: those :meth:`AST.to_numexpr` can
-        render, and reductions only of one-dimensional arrays. Awkward
-        arrays, jagged ones included, go through awkward's
-        ``ak.numexpr.evaluate``.
+        functions node by node, and works on NumPy and awkward arrays, jagged
+        ones included. ``"numexpr"`` passes the expression to NumExpr, which
+        is faster and uses less memory on large flat arrays, but supports
+        fewer expressions: those :meth:`AST.to_numexpr` can render, with a
+        reduction only as the outermost operation and only of
+        one-dimensional arrays. Awkward arrays, jagged ones included, go
+        through awkward's ``ak.numexpr.evaluate``.
     :returns: an array, or a tuple of arrays for ROOT's ``a:b``. A result
         that would be a scalar is returned as a zero-dimensional NumPy array,
         as NumExpr does.
@@ -153,14 +153,25 @@ def evaluate(
     :raises NameError: if a variable is missing from `variables`. Every
         missing name is listed.
     :raises ValueError: if the expression uses something the engine has no
-        equivalent for, or `syntax` or `engine` is not a known value.
+        equivalent for, calls a function with the wrong number of arguments,
+        or uses a constant whose name `variables` also has a value for, or if
+        `syntax` or `engine` is not a known value.
+    :raises TypeError: if `expression` is neither a string nor a parsed
+        expression, a value is a NumPy array of Python objects (as uproot's
+        ``library="np"`` gives for a jagged branch), ``^`` (XOR) is applied to
+        floating-point numbers, or an operation is not defined for the types
+        it is given.
+    :raises IndexError: if ``arr[i]`` is past the end of a NumPy array.
+    :raises NotImplementedError: with the ``"numexpr"`` engine, if NumExpr
+        has no implementation of an operation for the types it is given, such
+        as ``~`` on floating-point numbers.
     :raises ModuleNotFoundError: if the engine's library is not installed.
         Neither is installed with formulate; ``pip install formulate[numpy]``
         or ``formulate[numexpr]`` adds one.
 
     With the ``"numpy"`` engine, operators and functions mean the same thing
     whichever language the expression was written in. The ``"numexpr"``
-    engine runs NumExpr's own operators, which differ on integers: see
+    engine runs NumExpr's own operators, which differ in places: see
     :ref:`issues-engines`.
 
     * The first axis of an array is the entries. ``sum``, ``prod``, ``min``,
@@ -171,8 +182,11 @@ def evaluate(
     * ``arr[i]`` picks position ``i`` within every entry. An awkward array
       entry too short to have it gives a missing value, as ROOT gives no
       value there.
-    * ``&``, ``|``, ``^``, ``~`` (NumExpr) and ``&&``, ``||``, ``!`` (ROOT) are
-      logical operations.
+    * ``&&``, ``||`` and ``!`` (ROOT) are logical operations; ``&``, ``|``,
+      ``^`` and ``~`` (NumExpr) are bitwise, so ``(flags & 4) != 0`` tests a
+      bit. The two agree on booleans.
+    * Booleans in arithmetic count as 0 and 1, as in ROOT, so
+      ``(a > 1) + (b > 1)`` counts the conditions that hold.
     * ``**`` is computed in floating point: integer operands are promoted,
       so ``n ** -1`` is a fraction, as in ROOT.
     * ``%`` is floating-point modulo, as in NumExpr and NumPy; see

@@ -253,14 +253,23 @@ class AST(metaclass=ABCMeta):
         and functions behave.
 
         :param variables: what each variable in the expression is bound to:
-            anything that can be indexed by name, such as a ``dict``, a pandas
-            ``DataFrame`` or an awkward record array. It may be omitted when
-            the expression has no variables.
+            anything that can be indexed by name, such as a ``dict`` of
+            arrays, an awkward record array or a NumPy structured array. It
+            may be omitted when the expression has no variables.
         :param engine: ``"numpy"`` (the default) or ``"numexpr"``.
         :returns: an array, or a tuple of arrays for ROOT's ``a:b``.
         :raises NameError: if a variable is missing from `variables`.
         :raises ValueError: if the expression uses something the engine has
-            no equivalent for, or `engine` is not a known engine.
+            no equivalent for, calls a function with the wrong number of
+            arguments, uses a constant whose name `variables` also has a value
+            for, or `engine` is not a known engine.
+        :raises TypeError: if a value is a NumPy array of Python objects,
+            ``^`` (XOR) is applied to floating-point numbers, or an operation
+            is not defined for the types it is given.
+        :raises IndexError: if ``arr[i]`` is past the end of a NumPy array.
+        :raises NotImplementedError: with the ``"numexpr"`` engine, if
+            NumExpr has no implementation of an operation for the types it is
+            given, such as ``~`` on floating-point numbers.
         :raises ModuleNotFoundError: if the engine's library is not installed.
 
         .. code-block:: pycon
