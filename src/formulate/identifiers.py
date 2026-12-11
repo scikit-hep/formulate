@@ -18,6 +18,7 @@ agree with the rest of Scikit-HEP.
 """
 
 import math
+import re
 
 from hepunits import constants
 from hepunits.units import coulomb, e_SI, electronvolt, joule, kelvin, m, mole, s
@@ -258,6 +259,58 @@ FUNCTION_DISPLAY_NAMES = {
     "tmath_max": "TMath::Max",
 }
 """How to name a function in an error message, where its canonical name is internal."""
+
+ARITIES = {
+    **dict.fromkeys(
+        (
+            "abs",
+            "arccos",
+            "arccosh",
+            "arcsin",
+            "arcsinh",
+            "arctan",
+            "arctanh",
+            "ceil",
+            "conj",
+            "cos",
+            "cosh",
+            "exp",
+            "expm1",
+            "floor",
+            "imag",
+            "length",
+            "log",
+            "log10",
+            "log1p",
+            "log2",
+            "max",
+            "min",
+            "prod",
+            "real",
+            "sin",
+            "sinh",
+            "sqrt",
+            "sum",
+            "tan",
+            "tanh",
+        ),
+        1,
+    ),
+    **dict.fromkeys(
+        ("arctan2", "complex", "contains", "pow", "tmath_max", "tmath_min"), 2
+    ),
+    "where": 3,
+}
+"""How many arguments each function takes, for every function that
+:func:`formulate.evaluate` can compute with either engine.
+
+Checked before anything is computed. A NumPy ufunc would otherwise take an
+extra argument as the array to write its result into, so ``sqrt(x, y)`` would
+overwrite ``y``, and NumExpr's own errors for a wrong count name its opcodes
+rather than the function. NumExpr's reductions take an optional axis, which is
+not accepted here: which axes are reduced is fixed, as in ROOT. Converting an
+expression does not check this table, so a function missing from it can still
+be translated with any number of arguments."""
 
 # https://numexpr.readthedocs.io/en/latest/user_guide.html#supported-functions
 NUMEXPR_FUNCTIONS = {
@@ -549,3 +602,25 @@ PYTHON_CONSTANTS = {
     "nan": "float('nan')",
 }
 """The value substituted for each constant when rendering to Python."""
+
+
+# ROOT branch names are not always identifiers -- `branch.leaf` is one name with
+# a dot in it, not an attribute access -- but NumExpr rejects any expression
+# containing one ("forbidden control characters") and has no quoting syntax to
+# get around it. Uproot has the same problem with C++ classnames and solves it
+# by hex-encoding, so formulate spells names the same way uproot does: a run of
+# characters that cannot appear in an identifier becomes those bytes in hex,
+# wrapped in underscores, making `branch.leaf` into `branch_2e_leaf`.
+#
+# A dot is the only such character that can reach here: `toast` requires every
+# dot-separated part of a symbol to be a Python identifier, so anything else is
+# a parse error long before this. The pattern is still uproot's, so that names
+# encode identically in both packages, which also means underscores are part of
+# a run: `a.b_c` encodes to `a_2e_b_5f_c` rather than to an `a_2e_b_c` that a
+# branch really called `a_2e_b_c` would collide with.
+_ENCODE_RUN = re.compile(r"[^A-Za-z0-9]+")
+
+
+def _encode_name(name: str) -> str:
+    """Hex-encode the parts of `name` that cannot appear in an identifier."""
+    return _ENCODE_RUN.sub(lambda run: f"_{run.group().encode().hex()}_", name)

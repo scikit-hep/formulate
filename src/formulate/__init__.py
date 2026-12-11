@@ -12,6 +12,14 @@ it with :meth:`~formulate.AST.AST.to_root`,
     >>> formulate.from_root("TMath::Sqrt(x**2 + y**2) > 10").to_numexpr()
     '(sqrt(((x ** 2) + (y ** 2))) > 10)'
 
+It can also be computed on arrays directly, with :func:`evaluate`:
+
+.. code-block:: pycon
+
+    >>> import numpy as np
+    >>> formulate.evaluate("sqrt(x**2 + y**2)", {"x": np.array([3.0]), "y": np.array([4.0])})
+    array([5.])
+
 The parsed expression also reports what it refers to, through
 :attr:`~formulate.AST.AST.variables`,
 :attr:`~formulate.AST.AST.named_constants` and
@@ -20,7 +28,7 @@ The parsed expression also reports what it refers to, through
 
 import functools
 import importlib.resources
-from typing import Literal
+from typing import Any, Literal
 
 import lark
 
@@ -30,7 +38,11 @@ from .exceptions import ParseError
 
 # Ordered by prominence rather than alphabetically: the two parsing functions
 # are the entry points, and everything else is reached through what they return.
-__all__ = ["from_numexpr", "from_root", "ParseError", "__version__"]  # noqa: RUF022
+__all__ = ["from_numexpr", "from_root", "evaluate", "ParseError", "__version__"]  # noqa: RUF022
+
+
+_SYNTAXES = ("numexpr", "root")
+"""The values `syntax` accepts in :func:`evaluate`."""
 
 
 @functools.cache
@@ -104,3 +116,82 @@ def from_numexpr(exp: str) -> AST.AST:
         new_e = exceptions.debug_numexpr(exp, e)
         raise new_e from e
     return toast.toast(ptree)
+
+
+def evaluate(
+    expression: str | AST.AST,
+    variables: Any = None,  # noqa: ANN401
+    *,
+    syntax: Literal["numexpr", "root"] = "numexpr",
+    engine: Literal["numpy", "numexpr"] = "numpy",
+) -> Any:  # noqa: ANN401
+    """Compute an expression on arrays.
+
+    The first axis of every array is the entries: ``Sum$``, ``Min$`` and the
+    other reductions give one value per entry, as in ROOT, and ``arr[i]``
+    picks a position within every entry. With the ``"numpy"`` engine, the
+    operators mean the same thing whichever `syntax` the expression was written
+    in, and both engines compute in the types NumExpr computes in.
+    :doc:`/guide/evaluation` describes all of this, and :ref:`issues-engines`
+    where the engines differ.
+
+    :param expression: the expression, either as a string, which is parsed
+        according to `syntax`, or as already returned by :func:`from_root` or
+        :func:`from_numexpr`.
+    :param variables: what each variable in the expression is bound to:
+        anything that can be indexed by name, such as a ``dict`` of arrays, an
+        awkward record array or a NumPy structured array. Lists are converted
+        to NumPy arrays. It may be omitted when the expression has no
+        variables.
+    :param syntax: the language a string `expression` is written in,
+        ``"numexpr"`` or ``"root"``. It matters: ``a^b`` is XOR in one and a
+        power in the other. Ignored when `expression` is already parsed.
+    :param engine: what computes the result. ``"numpy"`` applies NumPy
+        functions node by node, and supports the most. ``"numexpr"`` passes
+        the expression to NumExpr, which is faster on large flat arrays, but
+        accepts only what :meth:`AST.to_numexpr` can render, with a reduction
+        only as the outermost operation. Both work on NumPy and awkward
+        arrays, jagged ones included.
+    :returns: an array, or a tuple of arrays for ROOT's ``a:b``. A result
+        that would be a scalar is returned as a zero-dimensional NumPy array,
+        as NumExpr does.
+    :raises ParseError: if a string `expression` is not valid `syntax`.
+    :raises NameError: if a variable is missing from `variables`. Every
+        missing name is listed.
+    :raises ValueError: if the engine cannot compute the expression, a
+        function gets the wrong number of arguments, a bare constant name is
+        also in `variables`, or `syntax` or `engine` is unknown.
+    :raises IndexError: if ``arr[i]`` reaches past the end of a NumPy array.
+        Past the end of an awkward entry, the value is missing instead.
+    :raises TypeError: if an operation is not defined for the types it is
+        given, or a value is a NumPy array of Python objects, which is how
+        uproot's ``library="np"`` gives a jagged branch.
+    :raises NotImplementedError: with the ``"numexpr"`` engine, if NumExpr
+        has no implementation of an operation for the types it is given.
+    :raises ModuleNotFoundError: if the engine's library is not installed;
+        ``pip install formulate[numpy]`` or ``formulate[numexpr]`` adds it.
+
+    .. code-block:: pycon
+
+        >>> import formulate
+        >>> import numpy as np
+        >>> x = np.array([1.0, 2.0, 3.0])
+        >>> formulate.evaluate("where(x > 1.5, x, 0)", {"x": x})
+        array([0., 2., 3.])
+        >>> formulate.evaluate("x > 1.5 && x < 2.5", {"x": x}, syntax="root")
+        array([False,  True, False])
+    """
+    if syntax not in _SYNTAXES:
+        expected = ", ".join(repr(name) for name in _SYNTAXES)
+        msg = f"Unknown syntax {syntax!r}; expected one of {expected}."
+        raise ValueError(msg)
+    if isinstance(expression, str):
+        parse = from_numexpr if syntax == "numexpr" else from_root
+        expression = parse(expression)
+    elif not isinstance(expression, AST.AST):
+        msg = (
+            f"The expression must be a string or a parsed expression, not "
+            f"{type(expression).__name__}."
+        )
+        raise TypeError(msg)
+    return expression.evaluate(variables, engine=engine)

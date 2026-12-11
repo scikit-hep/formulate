@@ -8,6 +8,8 @@ handful of constructs it deliberately refuses.
 Three languages are involved. ROOT and NumExpr can each be both an input and an
 output; Python is output-only, and is rendered with NumPy function names, so it
 is meant to be evaluated somewhere ``numpy`` is imported as ``np``.
+What formulate can compute itself, with :func:`formulate.evaluate`, is listed
+under :ref:`expressions-evaluation`.
 
 .. jupyter-execute::
    :hide-code:
@@ -350,7 +352,8 @@ Array reductions
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 These take one array and return a scalar. ROOT spells them with a trailing
-``$``.
+``$``. When evaluated, they give one value per entry of a 2-D or jagged array;
+see :doc:`evaluation`.
 
 .. list-table::
    :header-rows: 1
@@ -676,6 +679,37 @@ Booleans and special values
 
 NumExpr has no literal for the non-finite values, so those three cannot be
 converted to it.
+
+.. _expressions-evaluation:
+
+What can be evaluated
+--------------------------------------
+
+:func:`formulate.evaluate` computes an expression rather than converting it
+(see :doc:`evaluation`). What it supports depends on the engine.
+
+The default ``"numpy"`` engine supports every operator above, indexing by a
+non-negative integer literal, and:
+
+* every function with a Python spelling in the tables above, computed with that
+  NumPy function -- ``TMath::Min`` and ``TMath::Max`` included;
+* ``log2``, ``complex``, ``length`` and the array reductions ``sum``, ``prod``,
+  ``min`` and ``max``, even where the Python column has a dash;
+* every constant, including ``inf``, ``neginf`` and ``nan``.
+
+It does not support the ROOT-specific ``TMath`` functions, or NumExpr's
+``contains``; those raise ``ValueError``. Reductions work per entry on 2-D and
+jagged arrays, as in ROOT; see :doc:`evaluation`.
+
+The ``"numexpr"`` engine supports what converts to NumExpr: the NumExpr column
+of every table on this page, with a reduction only as the outermost operation
+(see :ref:`issues-engines`).
+
+In both engines every function takes a fixed number of arguments, and a call
+with any other number raises ``ValueError`` before anything is computed. The
+reductions take exactly one: NumExpr's optional axis argument is not accepted,
+since what they reduce is always fixed: every axis after the first, which is
+all the values of each entry.
 
 Inspecting an expression
 --------------------------------------

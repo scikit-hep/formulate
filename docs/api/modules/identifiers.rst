@@ -13,6 +13,7 @@ guide already lays them out side by side.
 .. autodata:: formulate.identifiers.UNARY_OPERATORS
 .. autodata:: formulate.identifiers.BINARY_OPERATORS
 .. autodata:: formulate.identifiers.NAMESPACES
+.. autodata:: formulate.identifiers.ARITIES
 
 Backend spellings
 ---------------------------------------

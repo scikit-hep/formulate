@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-This is a bug-fix and maintenance release. Its breaking changes are that Python 3.10 is no longer supported, and that logical and bitwise operators are now distinct, which changes the output of some conversions.
+This release adds evaluation of expressions, alongside bug fixes and maintenance. Its breaking changes are that Python 3.10 is no longer supported, and that logical and bitwise operators are now distinct, which changes the output of some conversions.
 
 ### Breaking changes
 
@@ -11,6 +11,11 @@ This is a bug-fix and maintenance release. Its breaking changes are that Python 
 - The ROOT parser now accepts the bitwise `&` and `|` that `TTreeFormula` supports, with C++ precedence (looser than comparisons, tighter than `&&` and `||`). Its parse errors no longer suggest `&&` and `||` in place of them.
 - `to_python()` renders ROOT's `&&` and `||` as `np.logical_and` and `np.logical_or` instead of the bitwise `&` and `|`, which disagree with them on integers and raise on floats, matching how `!` was already rendered as `np.logical_not`.
 - ROOT's `&&`, `||` and `!` still convert to NumExpr's `&`, `|` and `~`, since NumExpr has no logical operators, but this is now documented as exact only for boolean operands.
+
+### Features
+
+- `formulate.evaluate()` and `AST.evaluate()` compute an expression on arrays, in either syntax. The default `"numpy"` engine works on NumPy and awkward arrays, jagged ones included, with ROOT's per-entry meaning for `Sum$`, `Min$`, `Length$` and indexing; the `"numexpr"` engine hands the expression to NumExpr. See the [evaluation guide](https://formulate.readthedocs.io/latest/guide/evaluation.html).
+- A new `numpy` extra, `pip install formulate[numpy]`, installs what the default engine needs. `formulate.extras` imports the optional libraries with an error that says how to install them.
 
 ### Bug fixes
 

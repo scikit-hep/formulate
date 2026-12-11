@@ -103,6 +103,13 @@ The Python output can be handed to ``eval`` in the same way:
 
     print(eval(selection.to_python(), {"np": np}, data))
 
+Or formulate can do the evaluating itself, with NumPy by default, and also on
+jagged awkward arrays; see :doc:`../guide/evaluation`:
+
+.. jupyter-execute::
+
+    print(formulate.evaluate(selection, data))
+
 With ROOT, the converted string goes wherever a ``TTreeFormula`` would:
 
 .. code-block:: python

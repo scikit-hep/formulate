@@ -1,10 +1,11 @@
 Performance Considerations
 ================================================
 
-formulate is a translator, not an evaluator. It runs once, on a string, before
-any data is touched; the work of evaluating the expression belongs to ROOT,
-NumExpr or NumPy afterwards. So the only performance question formulate raises
-is whether translating is cheap enough to ignore, and for the expressions people
+formulate is mainly a translator. It runs once, on a string, before any data is
+touched; the work of evaluating the expression belongs to ROOT, NumExpr or NumPy
+afterwards, even through :func:`formulate.evaluate`, whose ``engine`` chooses
+between the last two (see :doc:`evaluation`). So the main performance question
+formulate raises is whether translating is cheap enough to ignore, and for the expressions people
 actually write it is: parsing takes on the order of a hundred microseconds, and
 rendering an already-parsed expression an order of magnitude less than that.
 

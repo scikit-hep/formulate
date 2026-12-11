@@ -8,7 +8,9 @@ This file provides guidance to agents when working with code in this repository.
 (output-only) plain Python/NumPy. Public API is `formulate.from_root(str)` /
 `formulate.from_numexpr(str)` returning an `AST`, then `.to_root()`, `.to_numexpr()`,
 `.to_python()`, or the `.variables` / `.named_constants` / `.unnamed_constants` properties.
-There is also a `formulate` CLI (`src/formulate/cli.py`).
+`formulate.evaluate(expression, variables, syntax=, engine=)` (and `AST.evaluate`) computes an
+expression on NumPy or awkward arrays instead of converting it. There is also a `formulate`
+CLI (`src/formulate/cli.py`).
 
 ## Commands
 
@@ -35,10 +37,12 @@ the `ty` hook, though (`ci.skip`), because that hook runs `uv check`, which need
 access pre-commit.ci does not allow. `.github/workflows/lint.yml` runs the full hook suite,
 `ty` included, and is the only CI that type-checks — it is not a duplicate of pre-commit.ci.
 
-`tests/test_constants.py` is the only file that evaluates expressions with the real engines.
-It imports `numexpr` at module scope — so `numexpr` is in the `test` group, not just `docs`,
-or the suite cannot be collected at all — and `importorskip`s `ROOT`, which CI installs only
-on Linux/Python 3.11. So `--group test` runs everything except the ROOT half, which skips.
+`tests/test_constants.py` is the only file that checks results against ROOT itself, and
+`tests/test_evaluate.py` evaluates with both of formulate's engines, NumExpr included.
+`test_constants.py` imports `numexpr` at module scope — so `numexpr` is in the `test` group,
+not just `docs`, or the suite cannot be collected at all — and `importorskip`s `ROOT`, which
+CI installs only on Linux/Python 3.11. So `--group test` runs everything except the ROOT
+half, which skips.
 
 ## Architecture
 
@@ -61,12 +65,13 @@ Pipeline, in order:
    that assembles the AST node from them.
 3. **`AST.py`** — six frozen dataclass node types (`Literal`, `Symbol`, `UnaryOperator`,
    `BinaryOperator`, `Matrix`, `Call`) plus a `_Backend` descriptor. A node type implements
-   exactly three things: `_children()`, `_format(*parts)` for `str()`, and
+   exactly four things: `_children()`, `_format(*parts)` for `str()`,
    `_serializer(backend)`, which returns the builder that joins its already-serialized
-   children. Every traversal lives on the base class and is iterative: `__str__` and
-   `_to_backend` are both `_traversal.fold` calls, and `_walk` backs `variables` /
-   `named_constants` / `unnamed_constants`. Nothing here recurses, so depth is bounded by
-   memory, not by the stack. **Nodes are deliberately not comparable or hashable**: `__eq__`
+   children, and `_evaluator(evaluator)`, the same for computing it (see 5). Every
+   traversal lives on the base class and is iterative: `__str__` and `_to_backend` are
+   both `_traversal.fold` calls, and `_walk` backs `variables` / `named_constants` /
+   `unnamed_constants`. Nothing here recurses, so depth is bounded by memory, not by the
+   stack. **Nodes are deliberately not comparable or hashable**: `__eq__`
    raises and `__hash__` is `None`, because structural equality would call `a + b` and
    `b + a` different expressions while semantic equality is computer algebra, well outside
    what a syntax translator can promise. Compare `str(node)` or a `to_*` rendering instead —
@@ -83,8 +88,23 @@ Pipeline, in order:
    canonical name sets; `ROOT_*`/`NUMEXPR_*`/`PYTHON_*` map canonical names to each backend's
    spelling. A name absent from a backend's table is how "unsupported" is expressed — the
    serializer raises `ValueError` on the `None` lookup.
+5. **`_evaluation.py`** — the engines behind `evaluate`, built on the same nodes. The
+   `"numpy"` engine first calls every node's `_evaluator` over `ast._walk()`, which validates
+   the whole tree (support, `ARITIES`, index literals) before any array work, then `fold`s
+   with the builders, which only apply the operation. Its operator/function tables are built
+   lazily in `_numpy_tables` so importing formulate never imports NumPy. Both engines compute
+   in NumExpr's types: the NumPy engine converts its inputs first (`_widen`), types literals
+   as NumExpr does (`_literal`), and gives float64 for integers in the `FLOATING` functions;
+   `tests/test_evaluate.py` checks the engines agree on result dtypes. The `"numexpr"`
+   engine renders `to_numexpr()` and calls NumExpr (or `ak.numexpr.evaluate` for awkward
+   input). A reduction must be its outermost node: NumExpr computes only the argument, and
+   the NumPy engine's own reduction reduces it, so reductions never differ between the
+   engines. Engine-specific semantics
+   (booleans in arithmetic, empty `Min$`, per-entry reductions) and the places the engines
+   disagree are documented in `docs/guide/evaluation.rst` and `issues.rst`. `extras.py`
+   imports the optional NumPy/NumExpr dependencies with an install hint.
 
-Cutting across all of it, `_traversal.py` holds the single bottom-up walk both stages 2 and 3
+Cutting across all of it, `_traversal.py` holds the single bottom-up walk stages 2, 3 and 5
 are built on. It is underscore-prefixed because unlike the modules above it names no part of
 the conversion — `fold` is a generic utility, is not documented, and nothing outside the
 package should import it.
@@ -93,7 +113,9 @@ Two invariants worth knowing before editing:
 
 - **The AST is canonical, not any backend's dialect.** Node operator/function strings
   (`"add"`, `"inv"`, `"tmath_min"`) are internal identifiers. Never leak a backend spelling
-  into the AST or into `toast.py`.
+  into the AST or into `toast.py`. The one record of how something was written is
+  `Symbol.bare_name`, the identifier a constant was written as if it was a bare name, which
+  evaluation uses only to refuse a variable of that name; no rendering reads it.
 - **Serialization is fully parenthesized and deterministic**, which makes the serialized string
   a canonical form. Most tests exploit this: they parse two spellings and assert the output
   strings are identical, rather than evaluating numerically. Changing the parenthesization
@@ -108,7 +130,9 @@ parser and cross-checks the tables against each other, so a declared-but-unmappe
 loudly. If the name has both a scalar `TMath::` form and an array `$` form (as with
 `Min`/`Max`), it needs the `tmath_`-prefixed qualified variant — see `_get_function_name` —
 and an entry in `FUNCTION_DISPLAY_NAMES`, since that canonical name is one nobody writes and
-would be meaningless in an error message.
+would be meaningless in an error message. A function an evaluation engine can compute also
+needs its argument count in `ARITIES`, which both engines check before computing anything;
+`tests/test_evaluate.py` fails if an engine runs a function the table lacks.
 Each table also carries an attribute docstring, which is what the API page renders; the
 name additionally needs a row in the tables in `docs/guide/expressions.rst`, which nothing
 checks automatically.

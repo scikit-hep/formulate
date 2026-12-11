@@ -60,8 +60,9 @@ Key features
 What Formulate is not
 -------------------------
 
-It is not an evaluator. Formulate translates the text of an expression; running
-it against data is the job of ROOT, numexpr or NumPy afterwards. It also does no
-simplification — ``2 + 2`` converts to ``(2 + 2)`` — and it does not know the
+It is not a fast evaluator in its own right. Formulate translates the text of an
+expression; :func:`formulate.evaluate` can compute it too, but does so by
+handing the work to NumPy or NumExpr (see :doc:`../guide/evaluation`). It also
+does no simplification — ``2 + 2`` converts to ``(2 + 2)`` — and it does not know the
 types of your branches, which is why a handful of constructs are refused rather
 than guessed at.
