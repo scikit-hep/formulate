@@ -46,10 +46,13 @@ Pipeline, in order:
 
 1. **Grammar** — `src/formulate/resources/{root,numexpr}_grammar.lark`, parsed by lark's LALR
    parser (cached per backend in `__init__.py`). Each grammar encodes _its own_ language's
-   precedence: ROOT follows C++ (`&&`/`||` bind looser than comparisons, `^` is exponentiation,
-   `!` is logical not), NumExpr follows Python (`&`/`|` bind tighter than comparisons, `^` is
-   XOR, chained comparisons are rejected). Rule aliases (`-> add`, `-> inv`, `-> multi_out`)
-   are the canonical operator names used downstream.
+   precedence: ROOT follows C++ (bitwise `&`/`|` bind looser than comparisons and `&&`/`||`
+   looser still, `^` is exponentiation, `!` is logical not, there is no `~`), NumExpr follows
+   Python (`&`/`|` bind tighter than comparisons, `^` is XOR, chained comparisons are rejected).
+   Rule aliases (`-> add`, `-> inv`, `-> multi_out`) are the canonical operator names used
+   downstream. Logical and bitwise operators are distinct canonical names: ROOT's `&&`/`||`/`!`
+   are `and`/`or`/`inv`, while `&`/`|`/`~`/`^` (bitwise in both languages) are
+   `bitand`/`bitor`/`bitnot`/`xor`.
 2. **`toast.py`** — walks the lark parse tree and emits the backend-neutral AST. This is where
    surface names are normalized: namespaces (`TMath::`), the trailing `$` on ROOT array
    functions, function aliases (`atan2` → `arctan2`), and constant aliases (`e_num` → `exp1`).
@@ -127,14 +130,16 @@ before editing it:
 ### Unsupported constructs
 
 Anything with no faithful equivalent in the target raises `ValueError` rather than emitting
-something subtly different. The single documented exception is `%`, which converts silently
-even though ROOT truncates its operands to integers and NumExpr does float modulo. See
+something subtly different. There are two documented exceptions. `%` converts silently even
+though ROOT truncates its operands to integers and NumExpr does float modulo. And NumExpr has no
+logical operators, so ROOT's `&&`/`||`/`!` are emitted as NumExpr's bitwise `&`/`|`/`~`, which
+agree only on boolean operands. See
 `docs/guide/issues.rst`; that file is the reference for the cross-language gotchas and should
 be kept in sync with behaviour changes.
 
 `exceptions.py` builds `ParseError` with heuristic suggestions (`debug_root`, `debug_numexpr`)
-based on regex-scanning the source expression — e.g. suggesting `&&` when a ROOT expression
-contains a lone `&`. New syntax that people commonly get wrong belongs here.
+based on regex-scanning the source expression — e.g. suggesting `~` when a NumExpr expression
+contains a `!` that is not part of `!=`. New syntax that people commonly get wrong belongs here.
 
 ## Constraints to respect
 

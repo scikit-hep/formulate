@@ -2,7 +2,14 @@
 
 ## Unreleased
 
-This is a bug-fix and maintenance release. Its only breaking change is that Python 3.10, which has reached end of life, is no longer supported; Python 3.11 or newer is required.
+This is a bug-fix and maintenance release. Python 3.10, which has reached end of life, is no longer supported; Python 3.11 or newer is required. Logical and bitwise operators are now distinct, which changes the output of some conversions (see below).
+
+### Breaking changes
+
+- NumExpr's `&`, `|` and `~` were treated as the logical operators ROOT spells `&&`, `||` and `!`, which is only true on booleans: `(flags & 4) != 0` converted to ROOT as `((flags && 4) != 0)`, losing the bit mask. They now parse to new bitwise operators (`bitand`, `bitor`, `bitnot` in the AST). NumExpr's `&` and `|` convert to ROOT's bitwise `&` and `|`, and `~`, which ROOT does not have, raises instead of becoming `!`.
+- The ROOT parser now accepts the bitwise `&` and `|` that `TTreeFormula` supports, with C++ precedence (looser than comparisons, tighter than `&&` and `||`). Its parse errors no longer suggest `&&` and `||` in place of them.
+- `to_python()` renders ROOT's `&&` and `||` as `np.logical_and` and `np.logical_or` instead of the bitwise `&` and `|`, which disagree with them on integers and raise on floats, matching how `!` was already rendered as `np.logical_not`.
+- ROOT's `&&`, `||` and `!` still convert to NumExpr's `&`, `|` and `~`, since NumExpr has no logical operators, but this is now documented as exact only for boolean operands.
 
 ### Bug fixes
 

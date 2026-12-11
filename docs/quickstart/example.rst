@@ -46,6 +46,11 @@ The same in the other direction:
     print(selection.to_root())
     print(selection.to_numexpr())
 
+numexpr's ``&`` and ``|`` are bitwise operators, so they become ROOT's bitwise
+``&`` and ``|`` rather than its logical ``&&`` and ``||``. On the booleans that
+comparisons produce, the two agree; on integers they do not, and the bitwise
+form is the one that means what numexpr meant.
+
 Converting to Python
 --------------------------------------------------
 
@@ -132,7 +137,7 @@ parse, one says what to print:
     ((A & B) | sqrt(A))
 
     $ formulate --from-numexpr '(A & B) | sqrt(A)' --to-root
-    ((A && B) || TMath::Sqrt(A))
+    ((A & B) | TMath::Sqrt(A))
 
     $ formulate --from-root 'TMath::Sqrt(A)' --to-python
     np.sqrt(A)

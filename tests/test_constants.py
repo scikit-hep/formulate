@@ -32,10 +32,8 @@ ROOT = pytest.importorskip("ROOT")
 # TFormula's Eval() takes up to four positional variables, named x, y, z and t.
 VARIABLE_VALUES = {"x": 2.0, "y": 3.0, "z": 4.0, "t": 5.0}
 
-# The Python backend renders ROOT's '!' as NumPy's '~', which is only correct
-# for NumPy operands -- '~' on a plain Python bool is deprecated since 3.13 and
-# means bitwise inversion of the underlying int.  Evaluate with NumPy scalars,
-# which is what the generated code is meant to be used with.
+# Evaluate the Python backend's output with NumPy scalars, which is what the
+# generated code is meant to be used with.
 NUMPY_VARIABLE_VALUES = {
     name: np.float64(value) for name, value in VARIABLE_VALUES.items()
 }
@@ -246,7 +244,14 @@ def test_translated_expression_evaluates_the_same_in_root_and_python(expr):
     )
 
 
-@pytest.mark.parametrize("expr", SHARED_EXPRESSIONS, ids=lambda x: x)
+# '!' becomes NumExpr's bitwise '~', which ROOT has no spelling for, so it
+# cannot come back.  '&&' and '||' come back as ROOT's bitwise '&' and '|',
+# which still agree on the booleans these expressions combine.
+@pytest.mark.parametrize(
+    "expr",
+    [e for e in SHARED_EXPRESSIONS if "!" not in e.replace("!=", "")],
+    ids=lambda x: x,
+)
 def test_root_expression_keeps_its_value_through_a_round_trip(expr):
     """ROOT -> NumExpr -> ROOT must not change what ROOT computes."""
     canonical = formulate.from_root(expr).to_root()
@@ -365,3 +370,121 @@ def test_root_modulo_is_c_modulo_on_truncated_operands(case):
     """The rule behind the numbers above, stated once."""
     a, b, expected_root, _ = case
     assert math.fmod(int(a), int(b)) == expected_root
+
+
+# --- Bitwise and logical operators on integers ---
+#
+# NumExpr's '&', '|' and '~' are bitwise on integers, and logical only on
+# booleans.  ROOT's '&&', '||' and '!' are logical on any number, and
+# TTreeFormula also has a bitwise '&' and '|' (but no '~').  formulate keeps the
+# two families apart, so a bit mask converts to a bit mask.
+#
+# TFormula cannot be used here either: like '%', '&' and '|' do not compile on
+# the doubles it evaluates.  TTreeFormula truncates the operands to integers,
+# which is exact for the integer branches these tests use.
+
+FLAG_VALUES = [0, 1, 2, 4, 5, 6, 12, 255, 2**40 + 4]
+
+
+@pytest.fixture(scope="module")
+def flags_tree():
+    tree = ROOT.TTree("flags", "flags")
+    flags = array.array("q", [0])
+    tree.Branch("flags", flags, "flags/L")
+    for value in FLAG_VALUES:
+        flags[0] = value
+        tree.Fill()
+    tree._formulate_buffers = (flags,)
+    return tree
+
+
+def tree_eval(expression: str, tree) -> list[float]:
+    formula = ROOT.TTreeFormula("f", expression, tree)
+    assert formula.GetNdim() != 0, f"ROOT failed to compile {expression!r}"
+    values = []
+    for index in range(tree.GetEntries()):
+        tree.GetEntry(index)
+        values.append(formula.EvalInstance())
+    return values
+
+
+def numexpr_eval_flags(expression: str) -> list[float]:
+    flags = np.array(FLAG_VALUES, dtype=np.int64)
+    return [float(v) for v in numexpr.evaluate(expression, local_dict={"flags": flags})]
+
+
+BIT_MASKS_NUMEXPR = [
+    "flags & 4",
+    "(flags & 4) != 0",
+    # '&' binds tighter than '!=' in NumExpr; ROOT needs the parentheses
+    "flags & 4 != 0",
+    "flags | 2",
+    "(flags & 3) == 1",
+    "flags & 6 | 1",
+    "(flags & 4) + (flags | 1)",
+]
+
+
+@pytest.mark.parametrize("expr", BIT_MASKS_NUMEXPR, ids=lambda x: x)
+def test_numexpr_bit_mask_evaluates_the_same_in_root(expr, flags_tree):
+    assert tree_eval(
+        formulate.from_numexpr(expr).to_root(), flags_tree
+    ) == numexpr_eval_flags(expr)
+
+
+BIT_MASKS_ROOT = [
+    "flags & 4",
+    "(flags & 4) != 0",
+    # '&' binds looser than '==' in ROOT, as in C++: this is flags & 1
+    "flags & 4 == 4",
+    "flags | 2",
+    "flags & 6 | 1",
+    "(flags & 4) != 0 && flags > 1",
+]
+
+
+@pytest.mark.parametrize("expr", BIT_MASKS_ROOT, ids=lambda x: x)
+def test_root_bit_mask_evaluates_the_same_in_numexpr(expr, flags_tree):
+    assert tree_eval(expr, flags_tree) == numexpr_eval_flags(
+        formulate.from_root(expr).to_numexpr()
+    )
+
+
+def test_bit_mask_is_not_a_logical_and(flags_tree):
+    """What formulate used to emit for ``(flags & 4) != 0``: ROOT's '&&' is
+    logical, so the mask is lost and every nonzero value passes."""
+    bitwise = numexpr_eval_flags("(flags & 4) != 0")
+    assert tree_eval("(flags & 4) != 0", flags_tree) == bitwise
+    assert tree_eval("(flags && 4) != 0", flags_tree) != bitwise
+
+
+def test_ttreeformula_has_no_bitwise_not(flags_tree):
+    """The premise for refusing to convert NumExpr's '~' to ROOT."""
+    assert ROOT.TTreeFormula("f", "~flags", flags_tree).GetNdim() == 0
+    with pytest.raises(ValueError, match="not supported in ROOT"):
+        formulate.from_numexpr("~flags").to_root()
+
+
+LOGICAL_ON_BOOLEANS = [
+    "(flags > 1) && (flags < 10)",
+    "(flags < 1) || (flags > 10)",
+    "!(flags > 4)",
+]
+
+
+@pytest.mark.parametrize("expr", LOGICAL_ON_BOOLEANS, ids=lambda x: x)
+def test_logical_operators_on_booleans_agree(expr, flags_tree):
+    """NumExpr has no logical operators, so ROOT's become its bitwise ones,
+    which agree with them on booleans: the common case of combining cuts."""
+    assert tree_eval(expr, flags_tree) == numexpr_eval_flags(
+        formulate.from_root(expr).to_numexpr()
+    )
+
+
+@pytest.mark.parametrize("expr", ["flags && 4", "flags || 0", "!flags"])
+def test_logical_operators_on_integers_disagree(expr, flags_tree):
+    """... and disagree on integers.  This is the documented caveat; the test
+    pins it so it stays visible."""
+    assert tree_eval(expr, flags_tree) != numexpr_eval_flags(
+        formulate.from_root(expr).to_numexpr()
+    )
