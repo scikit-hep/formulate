@@ -202,6 +202,8 @@ def test_numexpr_engine_supports_only_what_numexpr_can_spell():
         numexpr_engine("m[0]", {"m": np.ones((2, 2))}, syntax="root")
 
 
+# --- Reductions ---
+
 REDUCED = {
     "flat": np.array([1.5, -2.0, 4.0]),
     "rectangular": np.arange(6.0).reshape(2, 3) - 2,
@@ -213,6 +215,8 @@ REDUCED = {
     "integer": ak.Array([[1, 2], [], [3]]),
     "nan": np.array([[math.nan, 2.0], [1.0, math.nan], [math.nan, math.nan]]),
     "jagged-nan": ak.Array([[math.nan, 2.0], [math.nan], [], [math.nan, None], None]),
+    "empty": np.array([]),
+    "empty-bool": np.array([], dtype=bool),
 }
 
 
@@ -276,10 +280,6 @@ def test_min_of_nan_keeps_the_dtype():
     assert str(ak.type(result)) == "3 * float32"
 
 
-def test_numexpr_engine_reduces_one_dimension():
-    assert numexpr_engine("sum(x * 2)") == (X * 2).sum()
-
-
 @pytest.mark.parametrize(
     ("expression", "expected"),
     [
@@ -299,6 +299,103 @@ def test_engines_agree_on_reductions_of_constants(expression, expected):
     assert result.shape == reference.shape == ()
     assert result.dtype == reference.dtype
     assert result == reference == expected
+
+
+def test_reductions_work_per_entry():
+    np.testing.assert_array_equal(numpy_engine("Sum$(m)", {"m": M}, "root"), M.sum(1))
+    np.testing.assert_array_equal(numpy_engine("Min$(m)", {"m": M}, "root"), M.min(1))
+    np.testing.assert_array_equal(numpy_engine("Max$(m)", {"m": M}, "root"), M.max(1))
+    np.testing.assert_array_equal(numpy_engine("prod(m)", {"m": M}), M.prod(1))
+
+
+def test_min_and_max_of_empty_entries_are_zero():
+    empty = np.zeros((3, 0))
+    for function in ("Min$", "Max$"):
+        np.testing.assert_array_equal(
+            numpy_engine(f"{function}(m)", {"m": empty}, "root"), np.zeros(3)
+        )
+    np.testing.assert_array_equal(numpy_engine("Sum$(m)", {"m": empty}, "root"), 0)
+
+
+def test_min_and_max_of_a_one_dimensional_awkward_array():
+    """These reduce to a scalar, or to None when empty, rather than an array."""
+    flat = ak.Array([3.0, 1.0, 2.0])
+    for function, expected in (("min", 1.0), ("max", 3.0)):
+        result = formulate.evaluate(f"{function}(x)", {"x": flat})
+        assert isinstance(result, np.ndarray)
+        assert result.shape == ()
+        assert result == expected
+        empty = ak.Array(np.array([], dtype=np.float64))
+        assert formulate.evaluate(f"{function}(x)", {"x": empty}) == 0
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.int64])
+def test_min_of_empty_entries_keeps_the_dtype(dtype):
+    result = formulate.evaluate("min(m)", {"m": np.zeros((2, 0), dtype=dtype)})
+    assert result.dtype == dtype
+
+
+@pytest.mark.parametrize("function", ["Min$", "Max$"])
+def test_awkward_min_and_max_keep_float32(function):
+    v = ak.values_astype(V, np.float32)
+    result = numpy_engine(f"{function}(v)", {"v": v}, "root")
+    assert str(ak.type(result)) == "3 * float32"
+    empty = ak.Array(np.array([], dtype=np.float32))
+    result = numpy_engine(f"{function}(v)", {"v": empty}, "root")
+    assert result.dtype == np.float32
+    assert result == 0
+
+
+def test_awkward_min_keeps_missing_entries_missing():
+    """Only an entry with nothing in it is 0; a missing one stays missing, as
+    it does for Sum$ and Length$."""
+    v = ak.Array([[1.0, 2.0], None, [], [None]])
+    data = {"v": v}
+    assert numpy_engine("Min$(v)", data, "root").to_list() == [1.0, None, 0.0, 0.0]
+    assert numpy_engine("Sum$(v)", data, "root").to_list() == [3.0, None, 0.0, 0.0]
+    assert numpy_engine("Length$(v)", data, "root").to_list() == [2, None, 0, 1]
+
+
+def test_awkward_min_of_only_missing_values():
+    result = formulate.evaluate("min(x)", {"x": ak.Array([None, None])})
+    assert result == 0
+    assert result.dtype == np.float64
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("sum(b)", 2),
+        ("prod(b)", 0),
+        ("sum(x > 1)", 2),
+        ("prod(x > 0)", 1),
+        ("sum((x > 1) & b)", 1),
+        ("min(b)", False),
+        ("max(x > 1)", True),
+    ],
+)
+def test_booleans_are_counted_by_either_engine(expression, expected, engine):
+    """`Sum$(cut)` is ROOT's way of counting; NumExpr alone has no reductions
+    of booleans."""
+    data = {"b": np.array([True, False, True]), "x": np.array([0.5, 1.5, 2.5])}
+    result = formulate.evaluate(expression, data, engine=engine)
+    assert result == expected
+    assert result.dtype == (bool if isinstance(expected, bool) else np.int64)
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+def test_int32_reductions_do_not_overflow(engine):
+    """NumExpr's own sum of an int32 is an int32, and its min and max of one
+    raise SystemError."""
+    n = np.array([2**30] * 4 + [-5], dtype=np.int32)
+    total = formulate.evaluate("sum(n)", {"n": n}, engine=engine)
+    assert total == 2**32 - 5
+    assert total.dtype == np.int64
+    for function, expected in (("min", -5), ("max", 2**30)):
+        result = formulate.evaluate(f"{function}(n * 1)", {"n": n}, engine=engine)
+        assert result == expected
+        assert result.dtype == np.int32
 
 
 # --- Dtypes and result types ---
@@ -534,6 +631,9 @@ def test_zero_dimensional_inputs_are_widened(value, engine):
         "~1",
         "1 & 3",
         "2147483647 + 1",
+        "2147483648 - 1",
+        "-2147483648",
+        "-9223372036854775808",
         "where(true, 1, 0)",
         "1 + 2 > 2",
         "1 / 2",
@@ -580,6 +680,37 @@ def test_integer_literals_in_jagged_where_are_int32(engine):
     result = formulate.evaluate("where(a > 1, 1, 0)", data, engine=engine)
     assert result.to_list() == [[0, 1], [], [1]]
     assert str(ak.type(result)) == "3 * var * int32"
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "9223372036854775807 + 1",
+        "4611686018427387904 * 4",
+        "-(-9223372036854775807 - 1) + 0",
+    ],
+)
+def test_literals_that_leave_int64_raise(expression, engine):
+    """Rather than wrapping around silently, as NumPy's int64 would."""
+    with pytest.raises(OverflowError):
+        formulate.evaluate(expression, engine=engine)
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("(2147483647 + 1) + n", [2147483649]),
+        ("where(b, 2147483647 + 1, n)", [2147483648]),
+    ],
+)
+def test_folded_literals_too_big_for_int32_are_int64(expression, expected, engine):
+    """As a literal written that big is, rather than overflowing the int32."""
+    data = {"n": np.array([1], dtype=np.int32), "b": np.array([True])}
+    result = formulate.evaluate(expression, data, engine=engine)
+    assert result.tolist() == expected
+    assert result.dtype == np.int64
 
 
 def test_functions_of_literals_alone_are_float64():
@@ -747,13 +878,6 @@ def test_colon_converts_each_output():
 M = np.arange(6.0).reshape(3, 2)
 
 
-def test_reductions_work_per_entry():
-    np.testing.assert_array_equal(numpy_engine("Sum$(m)", {"m": M}, "root"), M.sum(1))
-    np.testing.assert_array_equal(numpy_engine("Min$(m)", {"m": M}, "root"), M.min(1))
-    np.testing.assert_array_equal(numpy_engine("Max$(m)", {"m": M}, "root"), M.max(1))
-    np.testing.assert_array_equal(numpy_engine("prod(m)", {"m": M}), M.prod(1))
-
-
 def test_length_counts_per_entry():
     np.testing.assert_array_equal(
         numpy_engine("Length$(m)", {"m": M}, "root"), [2, 2, 2]
@@ -764,15 +888,6 @@ def test_length_counts_per_entry():
 def test_length_of_a_scalar_is_an_error():
     with pytest.raises(ValueError, match="needs an array"):
         formulate.evaluate("Length$(1)", syntax="root")
-
-
-def test_min_and_max_of_empty_entries_are_zero():
-    empty = np.zeros((3, 0))
-    for function in ("Min$", "Max$"):
-        np.testing.assert_array_equal(
-            numpy_engine(f"{function}(m)", {"m": empty}, "root"), np.zeros(3)
-        )
-    np.testing.assert_array_equal(numpy_engine("Sum$(m)", {"m": empty}, "root"), 0)
 
 
 def test_indexing_selects_within_each_entry():
@@ -1014,24 +1129,6 @@ def test_numexpr_function_table_is_covered_by_the_numpy_engine():
 # --- Edge cases ---
 
 
-def test_min_and_max_of_a_one_dimensional_awkward_array():
-    """These reduce to a scalar, or to None when empty, rather than an array."""
-    flat = ak.Array([3.0, 1.0, 2.0])
-    for function, expected in (("min", 1.0), ("max", 3.0)):
-        result = formulate.evaluate(f"{function}(x)", {"x": flat})
-        assert isinstance(result, np.ndarray)
-        assert result.shape == ()
-        assert result == expected
-        empty = ak.Array(np.array([], dtype=np.float64))
-        assert formulate.evaluate(f"{function}(x)", {"x": empty}) == 0
-
-
-@pytest.mark.parametrize("dtype", [np.float32, np.int64])
-def test_min_of_empty_entries_keeps_the_dtype(dtype):
-    result = formulate.evaluate("min(m)", {"m": np.zeros((2, 0), dtype=dtype)})
-    assert result.dtype == dtype
-
-
 @pytest.mark.parametrize("variables", [[1, 2], 42], ids=["list", "int"])
 def test_variables_of_the_wrong_type_are_not_reported_as_missing(variables):
     with pytest.raises(TypeError):
@@ -1255,36 +1352,6 @@ def test_object_arrays_are_refused(engine):
         formulate.evaluate("Sum$(pt)", {"pt": pt}, syntax="root", engine=engine)
 
 
-# --- Awkward Min$ and Max$ ---
-
-
-@pytest.mark.parametrize("function", ["Min$", "Max$"])
-def test_awkward_min_and_max_keep_float32(function):
-    v = ak.values_astype(V, np.float32)
-    result = numpy_engine(f"{function}(v)", {"v": v}, "root")
-    assert str(ak.type(result)) == "3 * float32"
-    empty = ak.Array(np.array([], dtype=np.float32))
-    result = numpy_engine(f"{function}(v)", {"v": empty}, "root")
-    assert result.dtype == np.float32
-    assert result == 0
-
-
-def test_awkward_min_keeps_missing_entries_missing():
-    """Only an entry with nothing in it is 0; a missing one stays missing, as
-    it does for Sum$ and Length$."""
-    v = ak.Array([[1.0, 2.0], None, [], [None]])
-    data = {"v": v}
-    assert numpy_engine("Min$(v)", data, "root").to_list() == [1.0, None, 0.0, 0.0]
-    assert numpy_engine("Sum$(v)", data, "root").to_list() == [3.0, None, 0.0, 0.0]
-    assert numpy_engine("Length$(v)", data, "root").to_list() == [2, None, 0, 1]
-
-
-def test_awkward_min_of_only_missing_values():
-    result = formulate.evaluate("min(x)", {"x": ak.Array([None, None])})
-    assert result == 0
-    assert result.dtype == np.float64
-
-
 # --- The NumExpr engine's limits ---
 
 
@@ -1302,60 +1369,6 @@ def test_numexpr_engine_does_not_blame_a_variable_outside_the_reduction():
         numexpr_engine("sum(x) + y", data)
     assert "'y'" not in str(info.value)
     np.testing.assert_array_equal(numpy_engine("sum(x) + y", data), X.sum() + 1)
-
-
-@pytest.mark.parametrize("function", sorted(_evaluation.REDUCTIONS))
-def test_engines_agree_on_empty_reductions(function):
-    data = {"x": np.array([])}
-    expected = numpy_engine(f"{function}(x)", data)
-    result = numexpr_engine(f"{function}(x)", data)
-    assert result.shape == ()
-    assert result == expected
-
-
-@pytest.mark.parametrize("engine", _evaluation.ENGINES)
-@pytest.mark.parametrize(
-    ("expression", "expected"),
-    [
-        ("sum(b)", 2),
-        ("prod(b)", 0),
-        ("sum(x > 1)", 2),
-        ("prod(x > 0)", 1),
-        ("sum((x > 1) & b)", 1),
-        ("min(b)", False),
-        ("max(x > 1)", True),
-    ],
-)
-def test_booleans_are_counted_by_either_engine(expression, expected, engine):
-    """`Sum$(cut)` is ROOT's way of counting; NumExpr alone has no reductions
-    of booleans."""
-    data = {"b": np.array([True, False, True]), "x": np.array([0.5, 1.5, 2.5])}
-    result = formulate.evaluate(expression, data, engine=engine)
-    assert result == expected
-    assert result.dtype == (bool if isinstance(expected, bool) else np.int64)
-
-
-@pytest.mark.parametrize("engine", _evaluation.ENGINES)
-def test_int32_reductions_do_not_overflow(engine):
-    """NumExpr's own sum of an int32 is an int32, and its min and max of one
-    raise SystemError."""
-    n = np.array([2**30] * 4 + [-5], dtype=np.int32)
-    total = formulate.evaluate("sum(n)", {"n": n}, engine=engine)
-    assert total == 2**32 - 5
-    assert total.dtype == np.int64
-    for function, expected in (("min", -5), ("max", 2**30)):
-        result = formulate.evaluate(f"{function}(n * 1)", {"n": n}, engine=engine)
-        assert result == expected
-        assert result.dtype == np.int32
-
-
-@pytest.mark.parametrize("function", sorted(_evaluation.REDUCTIONS))
-def test_engines_agree_on_empty_boolean_reductions(function):
-    data = {"b": np.array([], dtype=bool)}
-    expected = numpy_engine(f"{function}(b)", data)
-    result = numexpr_engine(f"{function}(b)", data)
-    assert result.dtype == expected.dtype
-    assert result == expected
 
 
 def test_numexpr_engine_explains_a_too_deeply_nested_expression():

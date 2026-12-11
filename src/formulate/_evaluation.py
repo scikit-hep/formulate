@@ -6,7 +6,8 @@
 tables it does that with are built here, the first time they are needed, so
 that importing formulate never imports NumPy. ``"numexpr"`` renders the
 expression with :meth:`~formulate.AST.AST.to_numexpr` and hands the string to
-NumExpr.
+NumExpr, or, for a reduction, only its argument: the ``"numpy"`` engine's own
+reduction then reduces what NumExpr computed.
 
 Both read data the same way: the first axis of an array is the entries, and a
 reduction such as ``sum`` works along every other axis, so it totals each entry
@@ -16,6 +17,7 @@ of a 2-D, jagged or more deeply nested array, as ROOT's ``Sum$`` does, and a
 
 import functools
 import math
+import operator
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -375,18 +377,52 @@ def _numpy_tables() -> tuple[
 
         return apply
 
-    def literal(operation: Callable[..., Any]) -> Callable[..., Any]:
-        # An operation on integer literals alone gives a Python int, as it
-        # would in Python, rather than the int64 NumPy makes of it: like a
-        # literal, it has no type until it meets one, or until the end, where
-        # it gets NumExpr's (see _typed), so `-3` and `1 + 2` are int32s.
+    def sized(operation: Callable[..., Any]) -> Callable[..., Any]:
+        # An integer literal that does not fit in an int32 is an int64 in
+        # NumExpr. Left a Python int, NumPy would refuse to combine it with an
+        # int32 array (`n + 3000000000` raises OverflowError), so it is given
+        # that type once it meets one. A smaller one keeps no type, and takes
+        # the array's, as NumExpr has no integer type narrower than int32.
         def apply(*operands: Any) -> Any:
+            return operation(
+                *(
+                    np.int64(operand)
+                    if type(operand) is int and not -(2**31) <= operand < 2**31
+                    else operand
+                    for operand in operands
+                )
+            )
+
+        return apply
+
+    # An operation on integer literals alone is computed exactly, in Python,
+    # where it could leave int64's range, as NumExpr folds such constants
+    # before typing them: `2147483647 + 1` is then an int64, and
+    # `9223372036854775807 + 1` an OverflowError rather than a silent wrap.
+    exact = {
+        "pos": operator.pos,
+        "neg": operator.neg,
+        "add": operator.add,
+        "sub": operator.sub,
+        "mul": operator.mul,
+    }
+
+    def untyped_ints(name: str, operation: Callable[..., Any]) -> Callable[..., Any]:
+        # An integer literal has no type until it meets an array, as in
+        # NumExpr, so an operation on integer literals alone gives a Python
+        # int, rather than the int64 NumPy would make of it. It gets
+        # NumExpr's type at the end (see _typed): `-3` and `1 + 2` are int32s.
+        def apply(*operands: Any) -> Any:
+            if not all(type(operand) is int for operand in operands):
+                return sized(operation)(*operands)
+            if name in exact:
+                result = exact[name](*operands)
+                if not -(2**63) <= result < 2**63:
+                    msg = f"The integer {result} does not fit in an int64."
+                    raise OverflowError(msg)
+                return result
             result = operation(*operands)
-            if isinstance(result, np.integer) and all(
-                type(operand) is int for operand in operands
-            ):
-                return int(result)
-            return result
+            return int(result) if isinstance(result, np.integer) else result
 
         return apply
 
@@ -440,7 +476,7 @@ def _numpy_tables() -> tuple[
         "eq": np.equal,
         "neq": np.not_equal,
     }
-    operators = {name: literal(operator) for name, operator in operators.items()}
+    operators = {name: untyped_ints(name, op) for name, op in operators.items()}
     functions: dict[str, Callable[..., Any]] = {
         name: getattr(np, numpy_name) for name, numpy_name in PYTHON_FUNCTIONS.items()
     }
@@ -453,6 +489,7 @@ def _numpy_tables() -> tuple[
         **{name: reduction(name) for name in REDUCTIONS},
     }
     functions |= {name: floating(functions[name]) for name in FLOATING}
+    functions = {name: sized(function) for name, function in functions.items()}
     constants: dict[str, Any] = {
         **NUMEXPR_CONSTANTS,
         "inf": math.inf,
@@ -481,19 +518,14 @@ def _choose(ak: ModuleType, condition: Any, value: Any, otherwise: Any) -> Any:
 def _literal(value: float) -> Any:
     """A number written in the expression, typed as NumExpr types it.
 
-    NumExpr reads a literal with a decimal point as a float64, and an integer
-    as an int32, or an int64 if it does not fit in one. A Python number has no
-    type of its own in NumPy, but takes that of the array it is combined with,
-    so `x * 0.5` would stay float32 and `n + 3000000000` overflow an int32
-    rather than give an int64. A small integer can be left as it is: NumExpr
-    has no integer type narrower than int32, so it never changes an array's
-    type in either engine.
+    NumExpr reads a literal with a decimal point as a float64: a Python float
+    would instead take the type of the array it is combined with, so `x * 0.5`
+    would stay float32. An integer is left a Python int, with no type yet, as
+    in NumExpr, where it is folded with other literals before it gets one; see
+    `sized` and `_typed` for when it does.
     """
-    np = extras.numpy()
     if isinstance(value, float):
-        return np.float64(value)
-    if not -(2**31) <= value < 2**31 and -(2**63) <= value < 2**63:
-        return np.int64(value)
+        return extras.numpy().float64(value)
     return value
 
 
@@ -662,9 +694,7 @@ def _evaluate_numexpr(ast: "AST", variables: Any) -> Any:
     # whole array, and get booleans, int32s and constants wrong. Nothing is
     # computed after the reduction, so it has to be the outermost operation,
     # and every variable is inside it.
-    reduction = (
-        ast.function if isinstance(ast, Call) and ast.function in REDUCTIONS else None
-    )
+    reduction = ast if isinstance(ast, Call) and ast.function in REDUCTIONS else None
     for node in ast._walk():
         if not isinstance(node, Call):
             continue
@@ -677,9 +707,9 @@ def _evaluate_numexpr(ast: "AST", variables: Any) -> Any:
             )
             raise ValueError(msg)
     if reduction is not None:
-        # `to_numexpr` writes a call as the function's name, then its argument
-        # in parentheses.
-        source = source[len(reduction) + 1 : -1]
+        # Rendered whole first, above, so that what cannot be rendered is
+        # reported as for any other expression.
+        source = reduction.arguments[0].to_numexpr()
     values = _bind(ast, variables)
     _check_constants(ast, variables)
     _check_dtypes(values)
@@ -727,7 +757,7 @@ def _evaluate_numexpr(ast: "AST", variables: Any) -> Any:
         return result
     _, functions, _ = _numpy_tables()
     with extras.numpy().errstate(divide="ignore", invalid="ignore"):
-        return _as_array(functions[reduction](result))
+        return _as_array(functions[reduction.function](result))
 
 
 def _canonical_dtypes(array: Any) -> Any:
