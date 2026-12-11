@@ -24,6 +24,7 @@ import formulate
 from formulate import _evaluation, extras
 from formulate.AST import Call, Symbol
 from formulate.identifiers import (
+    ARITIES,
     BINARY_OPERATORS,
     CONSTANTS,
     FUNCTIONS,
@@ -562,7 +563,7 @@ def numpy_engine_functions():
 
 
 def test_arity_table_covers_every_function_an_engine_runs():
-    assert set(_evaluation.ARITIES) == numpy_engine_functions() | set(NUMEXPR_FUNCTIONS)
+    assert set(ARITIES) == numpy_engine_functions() | set(NUMEXPR_FUNCTIONS)
 
 
 def call(function, count):
@@ -579,7 +580,7 @@ ARITY_DATA = {"x": X + 4, "c": X > 0}
 @pytest.mark.parametrize("function", sorted(numpy_engine_functions()))
 def test_arity_table_matches_the_numpy_engine(function):
     """Every function runs with the count the table gives, and no other."""
-    expected = _evaluation.ARITIES[function]
+    expected = ARITIES[function]
     call(function, expected).evaluate(ARITY_DATA)
     for count in (expected - 1, expected + 1):
         with pytest.raises(ValueError, match=rf"takes {expected} argument"):
@@ -590,7 +591,7 @@ def test_arity_table_matches_the_numpy_engine(function):
     "function", sorted(set(NUMEXPR_FUNCTIONS) - {"contains", "pow"})
 )
 def test_arity_table_matches_the_numexpr_engine(function):
-    expected = _evaluation.ARITIES[function]
+    expected = ARITIES[function]
     call(function, expected).evaluate(ARITY_DATA, engine="numexpr")
     with pytest.raises(ValueError, match=rf"takes {expected} argument"):
         call(function, expected + 1).evaluate(ARITY_DATA, engine="numexpr")

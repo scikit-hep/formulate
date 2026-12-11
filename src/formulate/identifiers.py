@@ -260,6 +260,58 @@ FUNCTION_DISPLAY_NAMES = {
 }
 """How to name a function in an error message, where its canonical name is internal."""
 
+ARITIES = {
+    **dict.fromkeys(
+        (
+            "abs",
+            "arccos",
+            "arccosh",
+            "arcsin",
+            "arcsinh",
+            "arctan",
+            "arctanh",
+            "ceil",
+            "conj",
+            "cos",
+            "cosh",
+            "exp",
+            "expm1",
+            "floor",
+            "imag",
+            "length",
+            "log",
+            "log10",
+            "log1p",
+            "log2",
+            "max",
+            "min",
+            "prod",
+            "real",
+            "sin",
+            "sinh",
+            "sqrt",
+            "sum",
+            "tan",
+            "tanh",
+        ),
+        1,
+    ),
+    **dict.fromkeys(
+        ("arctan2", "complex", "contains", "pow", "tmath_max", "tmath_min"), 2
+    ),
+    "where": 3,
+}
+"""How many arguments each function takes, for every function that
+:func:`formulate.evaluate` can compute with either engine.
+
+Checked before anything is computed. A NumPy ufunc would otherwise take an
+extra argument as the array to write its result into, so ``sqrt(x, y)`` would
+overwrite ``y``, and NumExpr's own errors for a wrong count name its opcodes
+rather than the function. NumExpr's reductions take an optional axis, which is
+not accepted here: which axes are reduced is fixed, as in ROOT. Converting an
+expression does not check this table, so a function missing from it can still
+be translated with any number of arguments."""
+
 # https://numexpr.readthedocs.io/en/latest/user_guide.html#supported-functions
 NUMEXPR_FUNCTIONS = {
     "sqrt": "sqrt",

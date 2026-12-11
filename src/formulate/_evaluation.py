@@ -40,53 +40,6 @@ ENGINES = ("numpy", "numexpr")
 REDUCTIONS = frozenset({"sum", "prod", "min", "max"})
 """Functions that reduce an array along its last axis."""
 
-ARITIES = {
-    **dict.fromkeys(
-        (
-            "abs",
-            "arccos",
-            "arccosh",
-            "arcsin",
-            "arcsinh",
-            "arctan",
-            "arctanh",
-            "ceil",
-            "conj",
-            "cos",
-            "cosh",
-            "exp",
-            "expm1",
-            "floor",
-            "imag",
-            "length",
-            "log",
-            "log10",
-            "log1p",
-            "log2",
-            "real",
-            "sin",
-            "sinh",
-            "sqrt",
-            "tan",
-            "tanh",
-            *REDUCTIONS,
-        ),
-        1,
-    ),
-    **dict.fromkeys(
-        ("arctan2", "complex", "contains", "pow", "tmath_max", "tmath_min"), 2
-    ),
-    "where": 3,
-}
-"""How many arguments each function either engine can run takes.
-
-Checked before anything is computed. A NumPy ufunc would otherwise take an
-extra argument as the array to write its result into, so ``sqrt(x, y)`` would
-overwrite ``y``, and NumExpr's own errors for a wrong count name its opcodes
-rather than the function. NumExpr's reductions take an optional axis, which is
-not accepted here: the axis is always the last one, as in ROOT.
-"""
-
 _XOR_HINT = (
     "'^' is XOR in NumExpr syntax, which is only defined for integers and "
     "booleans; use '**' for powers, or pass syntax='root', where '^' is a power."

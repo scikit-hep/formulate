@@ -26,10 +26,11 @@ from typing import Any, Literal
 
 from ordered_set import OrderedSet
 
-from ._evaluation import ARITIES, _Evaluator
+from ._evaluation import _Evaluator
 from ._evaluation import evaluate as _evaluate
 from ._traversal import fold
 from .identifiers import (
+    ARITIES,
     CONSTANTS,
     FUNCTION_DISPLAY_NAMES,
     NUMEXPR_CONSTANTS,
@@ -573,8 +574,8 @@ class Call(AST):
     def _check_arity(self) -> None:
         """Raise unless the call has as many arguments as its function takes.
 
-        Every engine checks this before computing anything; see `ARITIES` in
-        `formulate._evaluation` for why.
+        Every engine checks this before computing anything; see
+        :data:`~formulate.identifiers.ARITIES` for why.
         """
         expected = ARITIES[self.function]
         if len(self.arguments) != expected:

@@ -15,6 +15,7 @@ import pytest
 
 import formulate
 from formulate.identifiers import (
+    ARITIES,
     BINARY_OPERATORS,
     CONSTANTS,
     CONSTANTS_ALIASES,
@@ -119,6 +120,12 @@ def test_constant_aliases_point_at_a_real_constant(alias, target):
 @pytest.mark.parametrize("target", sorted(set(CONSTANTS_FUNCTION_ALIASES.values())))
 def test_constant_function_aliases_point_at_a_real_constant(target):
     assert target in CONSTANTS
+
+
+def test_arity_table_only_uses_canonical_names():
+    """Whether it covers what the engines run is checked in test_evaluate.py."""
+    assert set(ARITIES) <= FUNCTIONS
+    assert all(isinstance(count, int) and count > 0 for count in ARITIES.values())
 
 
 def test_function_and_constant_names_do_not_collide():

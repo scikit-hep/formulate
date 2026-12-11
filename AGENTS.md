@@ -121,7 +121,9 @@ parser and cross-checks the tables against each other, so a declared-but-unmappe
 loudly. If the name has both a scalar `TMath::` form and an array `$` form (as with
 `Min`/`Max`), it needs the `tmath_`-prefixed qualified variant — see `_get_function_name` —
 and an entry in `FUNCTION_DISPLAY_NAMES`, since that canonical name is one nobody writes and
-would be meaningless in an error message.
+would be meaningless in an error message. A function an evaluation engine can compute also
+needs its argument count in `ARITIES`, which both engines check before computing anything;
+`tests/test_evaluate.py` fails if an engine runs a function the table lacks.
 Each table also carries an attribute docstring, which is what the API page renders; the
 name additionally needs a row in the tables in `docs/guide/expressions.rst`, which nothing
 checks automatically.
