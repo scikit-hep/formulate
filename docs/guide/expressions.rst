@@ -97,10 +97,17 @@ input; write ``(a < b) & (b < c)``. ROOT accepts chains, because C++ does, but
 they mean ``(a < b) < c`` there rather than what they mean in Python — so they
 are almost always a mistake worth rewriting too.
 
-Logical operators
-~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Logical and bitwise operators
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-.. list-table::
+The two languages have different operator families here, and formulate keeps
+them apart. ROOT's ``&&``, ``||`` and ``!`` are **logical**: any nonzero number
+is true, and the result is ``0`` or ``1``. NumExpr's ``&``, ``|``, ``^`` and
+``~`` are NumPy's **bitwise** operators, which are logical only on booleans.
+ROOT's ``TTreeFormula`` also has a bitwise ``&`` and ``|``, but no ``~`` and no
+XOR.
+
+.. list-table:: Logical
    :header-rows: 1
    :widths: 25 25 25 25
 
@@ -110,23 +117,62 @@ Logical operators
      - Python
    * - AND
      - ``x && y``
+     - ``x & y`` (booleans only)
+     - ``np.logical_and(x, y)``
+   * - OR
+     - ``x || y``
+     - ``x | y`` (booleans only)
+     - ``np.logical_or(x, y)``
+   * - NOT
+     - ``!x``
+     - ``~x`` (booleans only)
+     - ``np.logical_not(x)``
+
+.. list-table:: Bitwise
+   :header-rows: 1
+   :widths: 25 25 25 25
+
+   * - Operation
+     - ROOT
+     - NumExpr
+     - Python
+   * - AND
+     - ``x & y``
      - ``x & y``
      - ``x & y``
    * - OR
-     - ``x || y``
+     - ``x | y``
      - ``x | y``
      - ``x | y``
    * - NOT
-     - ``!x``
+     - —
      - ``~x``
-     - ``np.logical_not(x)``
+     - ``~x``
    * - XOR
      - —
      - ``x ^ y``
      - ``x ^ y``
 
-Each parser accepts only its own language's spelling, and tells you which one an
-expression needs if you get it wrong:
+So a bit mask stays a bit mask, and a logical operator stays logical wherever
+the target language has one:
+
+.. jupyter-execute::
+
+   print(formulate.from_numexpr("(flags & 4) != 0").to_root())
+   print(formulate.from_root("(pt > 20) && (eta < 2.4)").to_python())
+
+NumExpr has no logical operators at all, so ROOT's are written with its bitwise
+ones. That is exact when the operands are booleans — comparisons, which is
+what ``&&`` and ``||`` almost always combine — but not on numbers: ROOT's
+``!5`` is ``0`` where NumExpr's ``~5`` is ``-6``. See
+:ref:`issues-logical-bitwise`.
+
+.. jupyter-execute::
+
+   print(formulate.from_root("(pt > 20) && !(eta > 2.4)").to_numexpr())
+
+Each parser accepts only its own language's operators, and tells you which one
+an expression needs if you get it wrong:
 
 .. jupyter-execute::
 
@@ -135,16 +181,12 @@ expression needs if you get it wrong:
    except formulate.ParseError as error:
        print(error)
 
-Two differences are worth internalising. The operators **bind differently**
-against comparisons — ROOT's are logical and bind looser, NumExpr's are bitwise
-and bind tighter (see :ref:`issues-logical-binding`) — and **ROOT has no XOR**,
-since it spells exponentiation with ``^``, so a NumExpr expression using XOR
-cannot be converted to ROOT.
-
-Python's NOT is rendered as ``np.logical_not`` rather than ``~`` on purpose:
-ROOT's ``!`` is a logical negation, whereas NumPy's ``~`` is a bitwise
-inversion, and they disagree on anything that is not a boolean (``!5`` is ``0``
-but ``~5`` is ``-6``).
+Two more differences are worth internalising. The bitwise operators **bind
+differently** against comparisons — tighter in NumExpr, as in Python, and looser
+in ROOT, as in C++ — while ROOT's logical ones bind looser still (see
+:ref:`issues-logical-binding`). And ROOT has **no XOR and no bitwise NOT**:
+it spells exponentiation with ``^`` and has no ``~``, so a NumExpr expression
+using either cannot be converted to ROOT.
 
 The ROOT multi-output operator
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

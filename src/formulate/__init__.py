@@ -44,7 +44,7 @@ __all__ = ["from_numexpr", "from_root", "evaluate", "ParseError", "__version__"]
 @functools.cache
 def _get_parser(parser_type: Literal["root", "numexpr"]) -> lark.Lark:
     grammar = (
-        importlib.resources.files(__package__)
+        importlib.resources.files(__name__)
         / "resources"
         / f"{parser_type}_grammar.lark"
     ).read_text()
@@ -116,11 +116,11 @@ def from_numexpr(exp: str) -> AST.AST:
 
 def evaluate(
     expression: str | AST.AST,
-    variables: Any = None,
+    variables: Any = None,  # noqa: ANN401
     *,
     syntax: str = "numexpr",
     engine: str = "numpy",
-) -> Any:
+) -> Any:  # noqa: ANN401
     """Compute an expression on arrays.
 
     :param expression: the expression, either as a string, which is parsed

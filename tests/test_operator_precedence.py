@@ -5,8 +5,10 @@ explicit parentheses.  A case passes when both spellings serialize to the same
 canonical string, which is only true if the parser built the same tree.
 
 Cases are split by which parsers can read them: NumExpr and ROOT share
-arithmetic and comparisons, but spell the logical operators differently, and
-disagree about ``^`` (XOR in NumExpr, exponentiation in ROOT).
+arithmetic, comparisons and the bitwise ``&`` and ``|``, but only ROOT has the
+logical ``&&``, ``||`` and ``!``, and they disagree about ``^`` (XOR in NumExpr,
+exponentiation in ROOT) and about where ``&`` and ``|`` sit relative to the
+comparisons.
 """
 
 from __future__ import annotations
@@ -62,11 +64,14 @@ RIGHT_ASSOCIATIVE = [
     ("a**b**c**d**e", "a**(b**(c**(d**e)))"),
 ]
 
-LEFT_ASSOCIATIVE_NUMEXPR_ONLY = [
+LEFT_ASSOCIATIVE_BITWISE = [
     ("a&b&c", "(a&b)&c"),
     ("a|b|c", "(a|b)|c"),
-    ("a^b^c", "(a^b)^c"),
     ("a&b&c&d", "((a&b)&c)&d"),
+]
+
+LEFT_ASSOCIATIVE_NUMEXPR_ONLY = [
+    ("a^b^c", "(a^b)^c"),
 ]
 
 
@@ -83,9 +88,16 @@ def test_power_is_right_associative(source, parenthesized):
 
 
 @pytest.mark.parametrize(
+    ("source", "parenthesized"), LEFT_ASSOCIATIVE_BITWISE, ids=lambda x: x
+)
+def test_left_associative_bitwise_operators(source, parenthesized):
+    assert_same_tree_both(source, parenthesized)
+
+
+@pytest.mark.parametrize(
     ("source", "parenthesized"), LEFT_ASSOCIATIVE_NUMEXPR_ONLY, ids=lambda x: x
 )
-def test_left_associative_logical_operators(source, parenthesized):
+def test_xor_is_left_associative(source, parenthesized):
     assert_same_tree_numexpr(source, parenthesized)
 
 
@@ -187,7 +199,7 @@ def test_comparison_precedence(source, parenthesized):
 # which binds tighter than |, and *all three bind tighter than a comparison*.
 # That is the opposite of what `a < b & c` looks like at first glance.
 
-LOGICAL_PRECEDENCE_NUMEXPR = [
+BITWISE_PRECEDENCE_NUMEXPR = [
     ("a&b|c", "(a&b)|c"),
     ("a|b&c", "a|(b&c)"),
     ("a&b|c&d", "(a&b)|(c&d)"),
@@ -240,11 +252,33 @@ LOGICAL_PRECEDENCE_ROOT = [
     ("!a&&b", "(!a)&&b"),
 ]
 
+# ROOT's & and | follow C++: tighter than && and ||, looser than a comparison,
+# and & tighter than |.  The comparison part is the opposite of NumExpr.
+BITWISE_PRECEDENCE_ROOT = [
+    ("a&b|c", "(a&b)|c"),
+    ("a|b&c", "a|(b&c)"),
+    ("a&b|c&d", "(a&b)|(c&d)"),
+    ("a&b<c", "a&(b<c)"),
+    ("a>b&c", "(a>b)&c"),
+    ("a&b==c", "a&(b==c)"),
+    ("a!=b|c", "(a!=b)|c"),
+    ("a<b|c<d", "(a<b)|(c<d)"),
+    ("a&b&&c", "(a&b)&&c"),
+    ("a&&b&c", "a&&(b&c)"),
+    ("a|b&&c", "(a|b)&&c"),
+    ("a||b|c", "a||(b|c)"),
+    ("a&b||c&d", "(a&b)||(c&d)"),
+    ("a+b&c", "(a+b)&c"),
+    ("a&b*c", "a&(b*c)"),
+    ("a&b**c", "a&(b**c)"),
+    ("!a&b", "(!a)&b"),
+]
+
 
 @pytest.mark.parametrize(
-    ("source", "parenthesized"), LOGICAL_PRECEDENCE_NUMEXPR, ids=lambda x: x
+    ("source", "parenthesized"), BITWISE_PRECEDENCE_NUMEXPR, ids=lambda x: x
 )
-def test_numexpr_logical_precedence(source, parenthesized):
+def test_numexpr_bitwise_precedence(source, parenthesized):
     assert_same_tree_numexpr(source, parenthesized)
 
 
@@ -254,6 +288,24 @@ def test_numexpr_logical_precedence(source, parenthesized):
 def test_root_logical_precedence(source, parenthesized):
     canonical = formulate.from_root(parenthesized).to_root()
     assert formulate.from_root(source).to_root() == canonical
+
+
+@pytest.mark.parametrize(
+    ("source", "parenthesized"), BITWISE_PRECEDENCE_ROOT, ids=lambda x: x
+)
+def test_root_bitwise_precedence(source, parenthesized):
+    canonical = formulate.from_root(parenthesized).to_root()
+    assert formulate.from_root(source).to_root() == canonical
+
+
+def test_numexpr_and_root_disagree_about_bitwise_operator_precedence():
+    """The same ``&`` binds tighter than ``<`` in NumExpr, as in Python, and
+    looser in ROOT, as in C++.  Serialization is fully parenthesized, so each
+    reading survives conversion to the other language."""
+    assert formulate.from_numexpr("a & b < c").to_root() == "((a & b) < c)"
+    assert formulate.from_root("a & b < c").to_numexpr() == "(a & (b < c))"
+    assert formulate.from_numexpr("a | b == c").to_root() == "((a | b) == c)"
+    assert formulate.from_root("a | b == c").to_numexpr() == "(a | (b == c))"
 
 
 def test_numexpr_and_root_disagree_about_logical_operator_precedence():

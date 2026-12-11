@@ -31,6 +31,7 @@ rendering it raises ``ValueError``.
 .. autodata:: formulate.identifiers.NUMEXPR_OPERATOR_SYMBOLS
 .. autodata:: formulate.identifiers.PYTHON_OPERATOR_SYMBOLS
 .. autodata:: formulate.identifiers.PYTHON_UNARY_FUNCTIONS
+.. autodata:: formulate.identifiers.PYTHON_BINARY_FUNCTIONS
 
 Aliases
 ---------------------------------------

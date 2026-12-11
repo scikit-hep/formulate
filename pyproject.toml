@@ -123,24 +123,37 @@ fail_under = 100
 exclude_lines = ["pragma: no cover"]
 
 
-[tool.mypy]
-files = "src"
-python_version = "3.11"
-warn_unused_configs = true
-strict = true
-hide_error_codes = false
-enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
-warn_unreachable = true
+[tool.ty.src]
+include = ["src"]
 
-[[tool.mypy.overrides]]
-module = ["hepunits.*", "lark", "ordered_set", "formulate._version"]
-ignore_missing_imports = true
+[tool.ty.environment]
+python-version = "3.11"
+
+[tool.ty.terminal]
+error-on-warning = true
+
+# Together with ruff's ANN rules, these stand in for the old mypy `strict` config.
+# `unsound-return` covers warn-return-any and `dynamic-function-decorator-return`
+# covers disallow-untyped-decorators. Neither ty nor ruff has an equivalent of
+# disallow-any-generics, so a bare `list` or `dict` annotation is not caught.
+[tool.ty.rules]
+blanket-ignore-comment = "error"
+dynamic-function-decorator-return = "error"
+disjoint-cast = "error"
+possibly-missing-attribute = "error"
+possibly-missing-import = "error"
+possibly-unresolved-reference = "error"
+redundant-condition-strict = "error"
+unsound-assignment = "error"
+unsound-return = "error"
+unsound-yield = "error"
 
 [tool.ruff.lint]
 select = [
     "E", "F", "W", # flake8
     "B", "B904", # flake8-bugbear
     "I", # isort
+    "ANN", # flake8-annotations
     "ARG", # flake8-unused-arguments
     "C4", # flake8-comprehensions
     "EM", # flake8-errmsg
@@ -187,6 +200,13 @@ ignore = [
     "PLR2004",
 ]
 flake8-unused-arguments.ignore-variadic-names = true
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["ANN"]
+"noxfile.py" = ["ANN"]
+# Evaluation is duck-typed over array libraries it does not import (NumPy,
+# awkward, pandas), so its values are genuinely `Any`.
+"src/formulate/_evaluation.py" = ["ANN401"]
 
 
 [tool.pylint]

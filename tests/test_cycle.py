@@ -13,8 +13,11 @@ numerically, because it also catches lost parentheses and mis-nested operands
 that happen to evaluate the same for a particular set of inputs.
 
 Note that ROOT -> NumExpr -> ROOT is only stable for expressions without named
-constants: NumExpr has no symbolic constants, so ``TMath::Pi()`` necessarily
-comes back as the literal ``3.141592653589793``.
+constants or logical operators: NumExpr has no symbolic constants, so
+``TMath::Pi()`` necessarily comes back as the literal ``3.141592653589793``,
+and it has no logical operators, so ROOT's ``&&`` is written with the bitwise
+``&`` and comes back as ROOT's bitwise ``&``.  NumExpr's ``~`` has no ROOT
+counterpart at all.
 """
 
 from __future__ import annotations
@@ -63,33 +66,47 @@ COMMON_SYNTAX = [
     "min(a)",
     "max(a)",
     "sum(a)",
-]
-
-# NumExpr spells the logical operators &, | and ~ ...
-NUMEXPR_EXPRESSIONS = [
-    *COMMON_SYNTAX,
+    # Bitwise operators
     "a&b",
     "a|b",
-    "~bool",
     "a&b&c",
     "a|b|c",
     "a&b&c&d",
     "a|b|c|d",
-    "~(a&b)",
-    "~(a|b)",
     "a&(b|c)",
     "(a&b)|c",
     "a|(b&c)",
     "(a|b)&c",
-    "(~a**b)*23/(var|45)",
+    "(a**b)*23/(var|45)",
+    "(flags&4)!=0",
+]
+
+NUMEXPR_EXPRESSIONS = [
+    *COMMON_SYNTAX,
     # NumExpr inlines named constants, but they survive a trip through ROOT
     "pi*a",
     "exp1**b",
 ]
 
-# ... while ROOT spells them &&, || and !.
+# NumExpr features with no ROOT counterpart; only idempotence applies.
+NUMEXPR_ONLY_EXPRESSIONS = [
+    "~bool",
+    "~(a&b)",
+    "~(a|b)",
+    "(~a**b)*23/(var|45)",
+    "a^b",
+]
+
 ROOT_EXPRESSIONS = [
     *COMMON_SYNTAX,
+    "TMath::Sqrt(a)",
+    "Sum$(pt)",
+]
+
+# ROOT's logical operators.  NumExpr has none, so they convert to its bitwise
+# ones and come back as ROOT's bitwise ones; only idempotence applies, and the
+# drift is pinned separately below.
+ROOT_LOGICAL_EXPRESSIONS = [
     "a&&b",
     "a||b",
     "!bool",
@@ -104,8 +121,7 @@ ROOT_EXPRESSIONS = [
     "a||(b&&c)",
     "(a||b)&&c",
     "(!a**b)*23/(var||45)",
-    "TMath::Sqrt(a)",
-    "Sum$(pt)",
+    "a&&b&c",
 ]
 
 # ROOT features with no NumExpr counterpart; only idempotence applies.
@@ -131,14 +147,18 @@ def root_canonical(expr: str) -> str:
     return formulate.from_root(expr).to_root()
 
 
-@pytest.mark.parametrize("expr", NUMEXPR_EXPRESSIONS, ids=lambda x: x)
+@pytest.mark.parametrize(
+    "expr", NUMEXPR_EXPRESSIONS + NUMEXPR_ONLY_EXPRESSIONS, ids=lambda x: x
+)
 def test_numexpr_serialization_is_idempotent(expr):
     canonical = numexpr_canonical(expr)
     assert numexpr_canonical(canonical) == canonical
 
 
 @pytest.mark.parametrize(
-    "expr", ROOT_EXPRESSIONS + ROOT_ONLY_EXPRESSIONS, ids=lambda x: x
+    "expr",
+    ROOT_EXPRESSIONS + ROOT_LOGICAL_EXPRESSIONS + ROOT_ONLY_EXPRESSIONS,
+    ids=lambda x: x,
 )
 def test_root_serialization_is_idempotent(expr):
     canonical = root_canonical(expr)
@@ -171,6 +191,35 @@ def test_repeated_conversions_reach_a_fixed_point(expr):
             formulate.from_numexpr(current).to_root()
         ).to_numexpr()
     assert current == canonical
+
+
+@pytest.mark.parametrize(
+    ("root_expr", "numexpr_expr", "back_in_root"),
+    [
+        ("a&&b", "(a & b)", "(a & b)"),
+        ("a||b", "(a | b)", "(a | b)"),
+        ("(a>1)&&(b<2)", "((a > 1) & (b < 2))", "((a > 1) & (b < 2))"),
+    ],
+)
+def test_logical_operators_come_back_bitwise_from_numexpr(
+    root_expr, numexpr_expr, back_in_root
+):
+    """NumExpr has no logical operators, so ROOT's ``&&`` and ``||`` are written
+    with the bitwise ``&`` and ``|``, which agree with them only on booleans.
+    Read back, they are what NumExpr says they are: bitwise.  That is
+    documented, not a bug; the test pins it so it cannot change silently.
+    """
+    numexpr = formulate.from_root(root_expr).to_numexpr()
+    assert numexpr == numexpr_expr
+    assert formulate.from_numexpr(numexpr).to_root() == back_in_root
+
+
+def test_logical_not_cannot_come_back_from_numexpr():
+    """``!`` becomes NumExpr's ``~``, which is bitwise and has no ROOT spelling."""
+    numexpr = formulate.from_root("!a").to_numexpr()
+    assert numexpr == "(~a)"
+    with pytest.raises(ValueError, match='"bitnot" is not supported in ROOT'):
+        formulate.from_numexpr(numexpr).to_root()
 
 
 def test_named_constants_do_not_survive_a_round_trip_through_numexpr():
@@ -214,23 +263,29 @@ _LEAVES = st.sampled_from(["a", "b", "c", "d", "f", "var", "1", "2.5", "3e2", "p
 _BINARY_OPS = st.sampled_from(
     ["+", "-", "*", "/", "%", "**", "<", "<=", ">", ">=", "==", "!=", "&", "|"]
 )
-_UNARY_OPS = st.sampled_from(["-", "+", "~"])
 _FUNCTIONS = st.sampled_from(["sqrt", "abs", "log", "sin", "cos", "arctan"])
 
-# Every generated node is parenthesized, so the string is unambiguous and these
-# tests exercise conversion rather than the grammar's precedence rules.
-GENERATED_NUMEXPR = st.recursive(
-    _LEAVES,
-    lambda children: st.one_of(
-        st.builds("({} {} {})".format, children, _BINARY_OPS, children),
-        st.builds("({}{})".format, _UNARY_OPS, children),
-        st.builds("{}({})".format, _FUNCTIONS, children),
-    ),
-    max_leaves=8,
-)
+
+def _generated(unary_ops: list[str]) -> st.SearchStrategy[str]:
+    # Every generated node is parenthesized, so the string is unambiguous and
+    # these tests exercise conversion rather than the grammar's precedence rules.
+    return st.recursive(
+        _LEAVES,
+        lambda children: st.one_of(
+            st.builds("({} {} {})".format, children, _BINARY_OPS, children),
+            st.builds("({}{})".format, st.sampled_from(unary_ops), children),
+            st.builds("{}({})".format, _FUNCTIONS, children),
+        ),
+        max_leaves=8,
+    )
 
 
-@given(expr=GENERATED_NUMEXPR)
+# '~' has no ROOT spelling, so only the expressions without it can round-trip.
+GENERATED_NUMEXPR = _generated(["-", "+", "~"])
+GENERATED_PORTABLE = _generated(["-", "+"])
+
+
+@given(expr=GENERATED_PORTABLE)
 @settings(max_examples=300)
 def test_generated_expression_round_trips_through_root(expr):
     canonical = numexpr_canonical(expr)
@@ -245,7 +300,7 @@ def test_generated_expression_serialization_is_idempotent(expr):
     assert numexpr_canonical(canonical) == canonical
 
 
-@given(expr=GENERATED_NUMEXPR)
+@given(expr=GENERATED_PORTABLE)
 @settings(max_examples=300)
 def test_generated_expression_preserves_symbols(expr):
     """Conversion must never invent or drop a variable or constant."""
@@ -258,7 +313,9 @@ def test_generated_expression_preserves_symbols(expr):
 # --- Conversions that are expected to fail ---
 
 
-@pytest.mark.parametrize("expr", ["a^b", "a^b^c", "where(a, b, c)", "log1p(a)"])
+@pytest.mark.parametrize(
+    "expr", ["a^b", "a^b^c", "~a", "~(a&b)", "where(a, b, c)", "log1p(a)"]
+)
 def test_numexpr_only_constructs_cannot_be_converted_to_root(expr):
     with pytest.raises(ValueError, match="not supported in ROOT"):
         formulate.from_numexpr(expr).to_root()
