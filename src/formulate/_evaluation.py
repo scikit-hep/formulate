@@ -24,7 +24,12 @@ from typing import TYPE_CHECKING, Any
 
 from . import extras
 from ._traversal import fold
-from .identifiers import NUMEXPR_CONSTANTS, PYTHON_FUNCTIONS, _encode_name
+from .identifiers import (
+    CONSTANTS_ALIASES,
+    NUMEXPR_CONSTANTS,
+    PYTHON_FUNCTIONS,
+    _encode_name,
+)
 
 if TYPE_CHECKING:  # pragma: no cover
     from .AST import AST
@@ -131,6 +136,58 @@ def _bind(ast: "AST", variables: Any) -> dict[str, Any]:
         msg = f"Values were not given for: {', '.join(missing)}."
         raise NameError(msg)
     return values
+
+
+def _check_constants(ast: "AST", variables: Any) -> None:
+    """Refuse a value in `variables` that a constant in `ast` would hide.
+
+    The expression reads a name such as ``tau`` as the constant, so an array
+    supplied under that name could never be used, and the result would
+    silently be computed with the constant instead.
+    """
+    if variables is None:
+        return
+    for constant in ast.named_constants:
+        spellings = [constant]
+        spellings += [
+            alias for alias, name in CONSTANTS_ALIASES.items() if name == constant
+        ]
+        for spelling in spellings:
+            # Looked up as `_bind` does, by indexing, so that every container
+            # it accepts is accepted here. A miss is KeyError from a dict, the
+            # IndexError subclass an awkward record array raises, or the
+            # ValueError of a NumPy structured array; a container that cannot
+            # be indexed by name has nothing to hide.
+            try:
+                variables[spelling]
+            except (LookupError, ValueError, TypeError):
+                continue
+            msg = (
+                f"{spelling!r} is read as the constant {constant!r}, so the "
+                f"value given for it in 'variables' cannot be used. Rename that "
+                f"variable."
+            )
+            raise ValueError(msg)
+
+
+def _check_dtypes(values: Mapping[str, Any]) -> None:
+    """Refuse NumPy arrays of Python objects.
+
+    That is how uproot's ``library="np"`` returns a jagged branch: one array
+    per entry, inside an array of objects. NumPy would treat the inner arrays
+    as single values, so ``Sum$`` would add the entries together rather than
+    total each one, without any error.
+    """
+    for name, value in values.items():
+        dtype = getattr(value, "dtype", None)
+        if getattr(dtype, "kind", None) == "O":
+            msg = (
+                f"{name!r} is a NumPy array of Python objects, which is how "
+                f"uproot returns a jagged branch with library='np'. Its entries "
+                f"would not be treated as arrays. Use an awkward array instead: "
+                f"read it with library='ak', or convert it with ak.Array."
+            )
+            raise TypeError(msg)
 
 
 def _awkward(array: Any) -> ModuleType | None:
@@ -300,6 +357,8 @@ def _evaluate_numpy(ast: "AST", variables: Any) -> Any:
         node._evaluator(unchecked)
 
     values = {name: _as_array(value) for name, value in _bind(ast, variables).items()}
+    _check_constants(ast, variables)
+    _check_dtypes(values)
     ready = evaluator(values)
     # Division by zero and invalid operations give inf and nan without a
     # warning, as they do in NumExpr (ROOT gives 0 for `/ 0`). NumPy computes
@@ -327,6 +386,8 @@ def _evaluate_numexpr(ast: "AST", variables: Any) -> Any:
         if isinstance(node, Call):
             node._check_arity()
     values = _bind(ast, variables)
+    _check_constants(ast, variables)
+    _check_dtypes(values)
     reduces = any(getattr(node, "function", None) in REDUCTIONS for node in ast._walk())
     if reduces:
         for name, value in values.items():

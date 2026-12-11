@@ -615,3 +615,59 @@ def test_arity_is_checked_before_any_computation(monkeypatch):
     with pytest.raises(ValueError, match="takes 1 argument"):
         numpy_engine("(x + y) * sum(x, y)")
     assert calls == []
+
+
+# --- Constants and variables of the same name ---
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+@pytest.mark.parametrize(
+    "variables",
+    [
+        {"tau": X},
+        ak.Array({"tau": X}),
+        np.zeros(4, dtype=[("tau", "f8")]),
+    ],
+    ids=["dict", "awkward", "structured"],
+)
+def test_a_constant_cannot_hide_a_variable(variables, engine):
+    with pytest.raises(ValueError, match="'tau' is read as the constant 'tau'"):
+        formulate.evaluate("tau > 3", variables, engine=engine)
+
+
+def test_a_constant_cannot_hide_a_variable_under_another_spelling():
+    with pytest.raises(ValueError, match="'twopi' is read as the constant 'tau'"):
+        formulate.evaluate("twopi * x", {"twopi": X, "x": X})
+
+
+@pytest.mark.parametrize(
+    "variables",
+    [
+        {"x": X},
+        ak.Array({"x": X}),
+        np.array(list(zip(X, strict=True)), dtype=[("x", "f8")]),
+    ],
+    ids=["dict", "awkward", "structured"],
+)
+def test_constants_are_used_when_no_variable_shares_their_name(variables):
+    np.testing.assert_allclose(
+        formulate.evaluate("pi * x", variables), np.pi * X, rtol=1e-15
+    )
+
+
+def test_constants_with_variables_that_cannot_be_indexed_by_name():
+    """Nothing is read from them, so there is nothing for a constant to hide."""
+    assert formulate.evaluate("pi", [1, 2]) == math.pi
+
+
+# --- Object arrays ---
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+def test_object_arrays_are_refused(engine):
+    """uproot's library="np" for a jagged branch: an array of arrays."""
+    pt = np.empty(2, dtype=object)
+    pt[0] = np.array([1.0, 2.0])
+    pt[1] = np.array([3.0, 4.0])
+    with pytest.raises(TypeError, match="library='ak'"):
+        formulate.evaluate("Sum$(pt)", {"pt": pt}, syntax="root", engine=engine)
