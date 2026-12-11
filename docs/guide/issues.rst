@@ -132,7 +132,9 @@ and an entry of nothing at all gives 0, as in ROOT:
    print(formulate.evaluate("Min$(v)", {"v": v}, syntax="root"))
 
 ``Sum$`` and ``prod`` do not skip anything: a NaN in an entry makes its sum
-NaN, as in ROOT.
+NaN, as in ROOT. Only floating-point NaN is skipped: of complex numbers, which
+ROOT does not have, a NaN is skipped in a NumPy array but not in an awkward
+one.
 
 .. _issues-engines:
 

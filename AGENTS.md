@@ -39,9 +39,10 @@ access pre-commit.ci does not allow. `.github/workflows/lint.yml` runs the full 
 
 `tests/test_constants.py` is the only file that checks results against ROOT itself, and
 `tests/test_evaluate.py` evaluates with both of formulate's engines, NumExpr included.
-`test_constants.py` imports `numexpr` at module scope — so `numexpr` is in the `test` group, not just `docs`,
-or the suite cannot be collected at all — and `importorskip`s `ROOT`, which CI installs only
-on Linux/Python 3.11. So `--group test` runs everything except the ROOT half, which skips.
+`test_constants.py` imports `numexpr` at module scope — so `numexpr` is in the `test` group,
+not just `docs`, or the suite cannot be collected at all — and `importorskip`s `ROOT`, which
+CI installs only on Linux/Python 3.11. So `--group test` runs everything except the ROOT
+half, which skips.
 
 ## Architecture
 
@@ -66,10 +67,11 @@ Pipeline, in order:
    `BinaryOperator`, `Matrix`, `Call`) plus a `_Backend` descriptor. A node type implements
    exactly four things: `_children()`, `_format(*parts)` for `str()`,
    `_serializer(backend)`, which returns the builder that joins its already-serialized
-   children, and `_evaluator(evaluator)`, the same for computing it (see 5). Every traversal lives on the base class and is iterative: `__str__` and
-   `_to_backend` are both `_traversal.fold` calls, and `_walk` backs `variables` /
-   `named_constants` / `unnamed_constants`. Nothing here recurses, so depth is bounded by
-   memory, not by the stack. **Nodes are deliberately not comparable or hashable**: `__eq__`
+   children, and `_evaluator(evaluator)`, the same for computing it (see 5). Every
+   traversal lives on the base class and is iterative: `__str__` and `_to_backend` are
+   both `_traversal.fold` calls, and `_walk` backs `variables` / `named_constants` /
+   `unnamed_constants`. Nothing here recurses, so depth is bounded by memory, not by the
+   stack. **Nodes are deliberately not comparable or hashable**: `__eq__`
    raises and `__hash__` is `None`, because structural equality would call `a + b` and
    `b + a` different expressions while semantic equality is computer algebra, well outside
    what a syntax translator can promise. Compare `str(node)` or a `to_*` rendering instead —

@@ -129,10 +129,11 @@ def evaluate(
 
     The first axis of every array is the entries: ``Sum$``, ``Min$`` and the
     other reductions give one value per entry, as in ROOT, and ``arr[i]``
-    picks a position within every entry. The operators mean the same thing
-    whichever `syntax` the expression was written in, and computing is done in
-    the types NumExpr computes in. :doc:`/guide/evaluation` describes all of
-    this, and :ref:`issues-engines` where the engines differ.
+    picks a position within every entry. With the ``"numpy"`` engine, the
+    operators mean the same thing whichever `syntax` the expression was written
+    in, and both engines compute in the types NumExpr computes in.
+    :doc:`/guide/evaluation` describes all of this, and :ref:`issues-engines`
+    where the engines differ.
 
     :param expression: the expression, either as a string, which is parsed
         according to `syntax`, or as already returned by :func:`from_root` or
@@ -160,6 +161,8 @@ def evaluate(
     :raises ValueError: if the engine cannot compute the expression, a
         function gets the wrong number of arguments, a bare constant name is
         also in `variables`, or `syntax` or `engine` is unknown.
+    :raises IndexError: if ``arr[i]`` reaches past the end of a NumPy array.
+        Past the end of an awkward entry, the value is missing instead.
     :raises TypeError: if an operation is not defined for the types it is
         given, or a value is a NumPy array of Python objects, which is how
         uproot's ``library="np"`` gives a jagged branch.
