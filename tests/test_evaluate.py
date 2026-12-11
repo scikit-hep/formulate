@@ -250,6 +250,40 @@ def test_lists_are_converted_to_arrays():
     )
 
 
+class Wrapped(np.lib.mixins.NDArrayOperatorsMixin):
+    """An array of another library NumPy dispatches to, as a pandas Series is:
+    its operators and ufuncs return Wrapped again."""
+
+    def __init__(self, values):
+        self.values = np.asarray(values)
+
+    def __array__(self, dtype=None, copy=None):
+        return self.values
+
+    def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
+        unwrapped = [x.values if isinstance(x, Wrapped) else x for x in inputs]
+        return Wrapped(getattr(ufunc, method)(*unwrapped, **kwargs))
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+def test_arrays_of_other_libraries_become_numpy_arrays(engine):
+    data = {"x": Wrapped(X), "n": Wrapped(N)}
+    for expression, expected in (("x + n", X + N), ("sum(x)", X.sum())):
+        result = formulate.evaluate(expression, data, engine=engine)
+        assert type(result) is np.ndarray
+        np.testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+def test_a_dataframe_supplies_its_columns_as_numpy_arrays(engine):
+    pd = pytest.importorskip("pandas")
+    frame = pd.DataFrame({"x": X, "n": N}, index=[10, 20, 30, 40])
+    for expression, expected in (("x + n", X + N), ("sum(x)", X.sum())):
+        result = formulate.evaluate(expression, frame, engine=engine)
+        assert type(result) is np.ndarray
+        np.testing.assert_array_equal(result, expected)
+
+
 def test_any_mapping_like_object_supplies_variables():
     class Columns:
         def __getitem__(self, name):

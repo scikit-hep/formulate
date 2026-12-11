@@ -31,9 +31,10 @@ languages (see :doc:`issues`):
 
 ``variables`` can be anything indexed by name: a ``dict`` of arrays, an
 awkward record array or a NumPy structured array. Lists are converted to NumPy
-arrays, and a dotted ROOT branch name such as ``branch.leaf`` is looked up as
-written. It may be left out altogether when the expression has no variables. A result
-that would be a scalar comes back as a zero-dimensional array, as it does from
+arrays, as is any other kind of array, so a pandas ``DataFrame`` works as a
+mapping of its columns, whose index plays no part. A dotted ROOT branch name
+such as ``branch.leaf`` is looked up as written. It may be left out altogether
+when the expression has no variables. A result that would be a scalar comes back as a zero-dimensional array, as it does from
 NumExpr:
 
 .. jupyter-execute::

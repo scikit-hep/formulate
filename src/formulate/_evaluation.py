@@ -348,14 +348,16 @@ def _index(array: Any, *indices: int) -> Any:
 def _as_array(value: Any) -> Any:
     """`value` as something NumPy's functions will treat as an array.
 
-    Arrays of any library NumPy dispatches to, such as NumPy's own and
-    awkward, are passed through untouched. Anything else, a list in particular, is
-    converted, since `[1, 2] + [3]` would otherwise concatenate.
+    NumPy and awkward arrays are passed through untouched. Anything else is
+    converted to a NumPy array: a list, since `[1, 2] + [3]` would otherwise
+    concatenate, and an array of another library NumPy's functions dispatch
+    to, such as a pandas Series, whose own rules (an index to align on, no
+    axis -1) would otherwise decide what the expression computes.
     """
     np = extras.numpy()
-    if isinstance(value, np.generic) or not hasattr(value, "__array_ufunc__"):
-        return np.asarray(value)
-    return value
+    if isinstance(value, np.ndarray) or _awkward(value) is not None:
+        return value
+    return np.asarray(value)
 
 
 def _evaluate_numpy(ast: "AST", variables: Any) -> Any:
