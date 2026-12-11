@@ -1592,3 +1592,195 @@ def test_xor_of_floats_suggests_a_power(engine):
     jagged = {"v": V}
     with pytest.raises(TypeError, match="is XOR"):
         formulate.evaluate("v ^ 2", jagged)
+
+
+# --- Dotted names ---
+#
+# A dotted name is looked up as one key first, then split at its dots, longest
+# key first, and looked up inside whatever the first part names. What uproot's
+# tree.arrays() gives for a ROOT file is the main case: a split object's
+# sub-branch `jet.pt` comes out as a flat field named "jet.pt", while a
+# leaf-list branch `b` with leaves x and y, or an unsplit object, comes out as a
+# record `b` with fields x and y.
+
+ENGINES = pytest.mark.parametrize("engine", _evaluation.ENGINES)
+SYNTAXES = pytest.mark.parametrize("syntax", ["numexpr", "root"])
+
+
+@ENGINES
+@SYNTAXES
+def test_dotted_name_reads_a_nested_awkward_record(engine, syntax):
+    events = ak.Array({"jet": {"pt": [[10.0, 20.0], []]}})
+    result = formulate.evaluate("jet.pt * 2", events, syntax=syntax, engine=engine)
+    assert result.to_list() == [[20.0, 40.0], []]
+
+
+@ENGINES
+@SYNTAXES
+def test_dotted_name_reads_a_leaf_list_as_uproot_gives_it(engine, syntax):
+    events = ak.Array({"b": {"x": [1.0, 2.0], "y": [3.0, 4.0]}, "c": [5.0, 6.0]})
+    result = formulate.evaluate("b.x + b.y * c", events, syntax=syntax, engine=engine)
+    assert result.to_list() == [16.0, 26.0]
+
+
+@ENGINES
+def test_dotted_name_reads_a_dict_of_dicts(engine):
+    data = {"a": {"b": {"c": X}}}
+    np.testing.assert_array_equal(
+        formulate.evaluate("a.b.c + 1", data, engine=engine), X + 1
+    )
+
+
+@ENGINES
+def test_dotted_name_reads_a_nested_structured_array(engine):
+    data = np.zeros(2, dtype=[("jet", [("pt", "f8"), ("eta", "f8")]), ("met", "f8")])
+    data["jet"]["pt"] = [1.0, 2.0]
+    data["met"] = [10.0, 20.0]
+    np.testing.assert_array_equal(
+        formulate.evaluate("jet.pt + met", data, engine=engine), [11.0, 22.0]
+    )
+
+
+@ENGINES
+def test_dotted_name_reads_a_flat_key_as_uproot_gives_it(engine):
+    events = ak.Array({"jet.pt": [[10.0, 20.0], []], "jet.eta": [[0.5, 1.0], []]})
+    result = formulate.evaluate("jet.pt * jet.eta", events, engine=engine)
+    assert result.to_list() == [[5.0, 20.0], []]
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        # The exact key wins over any split of it.
+        ({"a.b.c": 1, "a.b": {"c": 2}, "a": {"b.c": 3, "b": {"c": 4}}}, 1),
+        ({"a.b": {"c": 2}, "a": {"b.c": 3, "b": {"c": 4}}}, 2),
+        ({"a": {"b.c": 3, "b": {"c": 4}}}, 3),
+        ({"a": {"b": {"c": 4}}}, 4),
+        # A longer key that is there, but has nothing under it, is backed out
+        # of, and the shorter key is tried.
+        ({"a.b": {"d": 2}, "a": {"b": {"c": 4}}}, 4),
+        ({"a.b": 2.0, "a": {"b": {"c": 4}}}, 4),
+        ({"a.b": [2], "a": {"b": {"c": 4}}}, 4),
+    ],
+)
+def test_dotted_name_lookup_order(data, expected):
+    assert formulate.evaluate("a.b.c", data) == expected
+
+
+def test_undotted_name_costs_one_lookup():
+    seen = []
+
+    class Columns:
+        def __getitem__(self, name):
+            seen.append(name)
+            return {"x": X, "a": {"b": X}}[name]
+
+    formulate.evaluate("x + a.b", Columns())
+    assert seen == ["x", "a.b", "a"]
+
+
+@ENGINES
+@SYNTAXES
+def test_name_with_a_dot_that_is_not_structure(engine, syntax):
+    """An LHCb tuple tool writes branches such as `header_0.30_cc_asy_PT`,
+    where 0.30 is a cone size (scikit-hep/formulate#21)."""
+    name = "header_0.30_cc_asy_PT"
+    data = {name: X, "header_0": {"30_cc_asy_PT": Y}}
+    np.testing.assert_array_equal(
+        formulate.evaluate(f"{name} * 2", data, syntax=syntax, engine=engine), X * 2
+    )
+    # Not a key, but split it is: the fallback is taken as for any name.
+    np.testing.assert_array_equal(
+        formulate.evaluate(name, {"header_0": {"30_cc_asy_PT": Y}}, engine=engine), Y
+    )
+
+
+@ENGINES
+@pytest.mark.parametrize(
+    "variables",
+    [
+        {"jet": {"eta": X}},
+        {"jet": X},
+        {"jet": 1.0},
+        {"jet": [1.0]},
+        ak.Array({"jet": {"eta": [1.0]}}),
+        ak.Array({"jet": [[1.0]]}),
+        np.zeros(1, dtype=[("jet", [("eta", "f8")])]),
+        np.zeros(1, dtype=[("jet", "f8")]),
+    ],
+)
+def test_dotted_name_that_is_nowhere_is_missing(engine, variables):
+    with pytest.raises(NameError, match=r"for: jet\.pt\.$"):
+        formulate.evaluate("jet.pt", variables, engine=engine)
+
+
+class _LabelledColumn:
+    """What makes a pandas Series a trap: indexing it by name reads a row label."""
+
+    iloc = None
+    ndim = 1
+
+    def __getitem__(self, label):
+        return {"pt": 1.0, "eta": 2.0}[label]
+
+
+def test_dotted_name_does_not_read_a_row_label():
+    with pytest.raises(NameError, match=r"for: jet\.pt\.$"):
+        formulate.evaluate("jet.pt", {"jet": _LabelledColumn()})
+
+
+def test_dotted_name_does_not_read_a_dataframe_index():
+    pd = pytest.importorskip("pandas")
+    data = pd.DataFrame({"jet": [1.0, 2.0]}, index=["pt", "eta"])
+    with pytest.raises(NameError, match=r"for: jet\.pt\.$"):
+        formulate.evaluate("jet.pt * 2", data)
+
+
+def test_dotted_name_reads_a_column_of_a_nested_dataframe():
+    pd = pytest.importorskip("pandas")
+    data = {"jet": pd.DataFrame({"pt": [1.0, 2.0]})}
+    np.testing.assert_array_equal(formulate.evaluate("jet.pt * 2", data), [2.0, 4.0])
+
+
+def test_structured_array_missing_name_is_missing():
+    data = np.zeros(1, dtype=[("x", "f8")])
+    with pytest.raises(NameError, match=r"for: y\.$"):
+        formulate.evaluate("x + y", data)
+
+
+def test_missing_variables_without_any_given_say_where_to_put_them():
+    with pytest.raises(NameError, match="not read from the calling scope"):
+        formulate.evaluate("x + 1")
+    with pytest.raises(NameError) as excinfo:
+        formulate.evaluate("x + y", {"x": X})
+    assert "calling scope" not in str(excinfo.value)
+
+
+@ENGINES
+def test_numexpr_engine_keeps_an_encoded_spelling_apart_from_the_dotted_name(engine):
+    """`jet.pt` is `jet_2e_pt` in to_numexpr(); the engine must not mistake a
+    variable really called that for it."""
+    data = {"jet.pt": X, "jet_2e_pt": Y}
+    np.testing.assert_array_equal(
+        formulate.evaluate("jet.pt - jet_2e_pt", data, engine=engine), X - Y
+    )
+
+
+@ENGINES
+def test_reduction_keeps_an_encoded_spelling_apart_from_the_dotted_name(engine):
+    """The argument of a reduction is rendered on its own, and must be given
+    the same names as the whole expression."""
+    data = {"jet.pt": M, "jet_2e_pt": 2 * M}
+    np.testing.assert_array_equal(
+        formulate.evaluate(
+            "Sum$(jet.pt - jet_2e_pt)", data, engine=engine, syntax="root"
+        ),
+        -M.sum(1),
+    )
+
+
+def test_numexpr_engine_reads_variables_named_like_numexpr_functions():
+    data = {"where": X, "sum": Y}
+    np.testing.assert_array_equal(
+        formulate.evaluate("where + sum", data, engine="numexpr"), X + Y
+    )

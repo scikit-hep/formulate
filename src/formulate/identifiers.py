@@ -625,11 +625,15 @@ PYTHON_CONSTANTS = {
 # wrapped in underscores, making `branch.leaf` into `branch_2e_leaf`.
 #
 # A dot is the only such character that can reach here: `toast` requires every
-# dot-separated part of a symbol to be a Python identifier, so anything else is
-# a parse error long before this. The pattern is still uproot's, so that names
-# encode identically in both packages, which also means underscores are part of
-# a run: `a.b_c` encodes to `a_2e_b_5f_c` rather than to an `a_2e_b_c` that a
-# branch really called `a_2e_b_c` would collide with.
+# dot-separated part of a symbol to be made of identifier characters, and the
+# first to start like an identifier, so anything else is a parse error long
+# before this, and the encoding is always an identifier. The pattern is still
+# uproot's, so that names encode identically in both packages, which also means
+# underscores are part of a run, which keeps two dotted names from ever
+# encoding alike: `a.b_2e_c` is `a_2e_b_5f_2e_5f_c`, not the `a_2e_b_2e_c` of
+# `a.b.c`. A name with no dot is not encoded, so one that is spelled like an
+# encoding, `a_2e_b`, is still ambiguous with `a.b`; `to_numexpr` refuses an
+# expression that has both, and `evaluate` does not use these names at all.
 _ENCODE_RUN = re.compile(r"[^A-Za-z0-9]+")
 
 

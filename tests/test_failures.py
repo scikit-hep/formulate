@@ -53,6 +53,11 @@ def test_python_keyword_inside_a_dotted_name_raises():
         formulate.from_root("tree.class")
 
 
+def test_python_keyword_after_a_digit_led_part_raises():
+    with pytest.raises(SyntaxError, match="not a valid symbol"):
+        formulate.from_root("cone_0.30.class")
+
+
 def test_unknown_dollar_suffix_raises():
     # foo$ ends with $ but "foo" is not a known array function
     with pytest.raises(SyntaxError, match="not a valid symbol"):

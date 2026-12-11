@@ -5,9 +5,10 @@
 ``"numpy"`` walks the AST itself, applying a NumPy function at every node; the
 tables it does that with are built here, the first time they are needed, so
 that importing formulate never imports NumPy. ``"numexpr"`` renders the
-expression with :meth:`~formulate.AST.AST.to_numexpr` and hands the string to
-NumExpr, or, for a reduction, only its argument: the ``"numpy"`` engine's own
-reduction then reduces what NumExpr computed.
+expression as :meth:`~formulate.AST.AST.to_numexpr` does, with each variable
+under a generated name, and hands the string to NumExpr, or, for a reduction,
+only its argument: the ``"numpy"`` engine's own reduction then reduces what
+NumExpr computed.
 
 Both read data the same way: the first axis of an array is the entries, and a
 reduction such as ``sum`` works along every other axis, so it totals each entry
@@ -26,11 +27,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from . import extras
 from ._traversal import fold
-from .identifiers import (
-    NUMEXPR_CONSTANTS,
-    PYTHON_FUNCTIONS,
-    _encode_name,
-)
+from .identifiers import NUMEXPR_CONSTANTS, PYTHON_FUNCTIONS
 
 if TYPE_CHECKING:  # pragma: no cover
     from .AST import AST, Matrix
@@ -131,23 +128,75 @@ def evaluate(ast: "AST", variables: Any, engine: Literal["numpy", "numexpr"]) ->
     raise ValueError(msg)
 
 
+# What a lookup that misses raises. KeyError from a dict or a DataFrame, the
+# IndexError subclass an awkward record array raises, and the ValueError of a
+# NumPy structured array. Anything else, such as the TypeError from passing a
+# list, is a mistake to report as it is -- except below the top level, where
+# the container is a value found in the data rather than the caller's choice,
+# and a float or a plain list that has no fields simply has no such field.
+_MISSES = (LookupError, ValueError)
+_NESTED_MISSES = (*_MISSES, TypeError)
+
+_NOT_FOUND = object()
+
+
+def _lookup(variables: Any, name: str) -> Any:
+    """The value of `name` in `variables`, or `_NOT_FOUND`.
+
+    A dotted name is first looked up as one key, so a flat container keyed by
+    ROOT branch names, as uproot's ``tree.arrays()`` is, always finds its own
+    `branch.leaf`. Only if that misses is the name split at a dot and the rest
+    looked up inside what the first part names, which is how a leaf-list branch
+    or an unsplit object comes out of uproot: a record `b` with a field `x`.
+
+    The search is depth first, trying the longest key at every level before a
+    shorter one, so `a.b.c` tries ``v["a.b.c"]``, ``v["a.b"]["c"]``,
+    ``v["a"]["b.c"]`` and then ``v["a"]["b"]["c"]``, and the first that exists
+    is the value. A name no container splits in more than one way costs exactly
+    one lookup per level.
+    """
+    parts = name.split(".")
+    # (container, first part, one past the last part) of each key still to
+    # try. A hit pushes its own descent after the shorter key at its level, so
+    # the descent is tried first.
+    pending = [(variables, 0, len(parts))]
+    while pending:
+        container, start, stop = pending.pop()
+        if stop - 1 > start:
+            pending.append((container, start, stop - 1))
+        misses = _NESTED_MISSES if start else _MISSES
+        try:
+            value = container[".".join(parts[start:stop])]
+        except misses:
+            continue
+        if stop == len(parts):
+            return value
+        # A pandas Series indexed by name reads a row label, not a field, so
+        # one is never looked inside.
+        if not (hasattr(value, "iloc") and getattr(value, "ndim", 0) == 1):
+            pending.append((value, stop, len(parts)))
+    return _NOT_FOUND
+
+
 def _bind(ast: "AST", variables: Any) -> dict[str, Any]:
     """Look up every variable `ast` reads, reporting all missing ones at once."""
     values: dict[str, Any] = {}
     missing: list[str] = []
     for name in ast.variables:
-        if variables is None:
+        value = _NOT_FOUND if variables is None else _lookup(variables, name)
+        if value is _NOT_FOUND:
             missing.append(name)
-            continue
-        try:
-            values[name] = variables[name]
-        # KeyError from a dict or a DataFrame, and the IndexError subclass an
-        # awkward record array raises. Anything else, such as the TypeError
-        # from passing a list, is a mistake to report as it is.
-        except LookupError:
-            missing.append(name)
+        else:
+            values[name] = value
     if missing:
         msg = f"Values were not given for: {', '.join(missing)}."
+        if variables is None:
+            # numexpr.evaluate reads the caller's variables when it is given
+            # none; this does not, which is easy to forget when switching.
+            msg += (
+                " Pass them as the 'variables' argument, such as a dict of"
+                " arrays: they are not read from the calling scope."
+            )
         raise NameError(msg)
     return values
 
@@ -703,7 +752,13 @@ def _evaluate_numexpr(ast: "AST", variables: Any) -> Any:
     # Imported here because the AST module imports this one.
     from .AST import Call  # noqa: PLC0415
 
-    source = ast.to_numexpr()
+    # Every variable is written under a generated name rather than its own.
+    # Its own would do for most, but a dotted one has to be renamed, and the
+    # encoding `to_numexpr` uses could collide with another variable that
+    # really is called `branch_2e_leaf`; a name like `where` would be read as
+    # NumExpr's function. No NumExpr function starts with an underscore.
+    placeholders = {name: f"_{index}" for index, name in enumerate(ast.variables)}
+    source = ast._to_numexpr_with_names(placeholders)
     # NumExpr computes the argument of a reduction, and the NumPy engine's own
     # reduction reduces it, per entry: NumExpr's reductions would reduce the
     # whole array, and get booleans, int32s and constants wrong. Nothing is
@@ -724,16 +779,11 @@ def _evaluate_numexpr(ast: "AST", variables: Any) -> Any:
     if reduction is not None:
         # Rendered whole first, above, so that what cannot be rendered is
         # reported as for any other expression.
-        source = reduction.arguments[0].to_numexpr()
+        source = reduction.arguments[0]._to_numexpr_with_names(placeholders)
     values = _bind(ast, variables)
     _check_constants(ast, variables)
     _check_dtypes(values)
-    # The names `to_numexpr` wrote: a ROOT `branch.leaf` is hex-encoded, since
-    # NumExpr cannot read a name with a dot in it.
-    local_dict = {
-        _encode_name(name) if "." in name else name: value
-        for name, value in values.items()
-    }
+    local_dict = {placeholders[name]: value for name, value in values.items()}
     # NumExpr itself only reads arrays NumPy can make rectangular, so awkward
     # input goes through awkward's wrapper around it, which runs NumExpr on the
     # flat contents and broadcasts per entry, as the NumPy engine does.
