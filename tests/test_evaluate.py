@@ -1613,6 +1613,34 @@ def test_dotted_name_that_is_nowhere_is_missing(engine, variables):
         formulate.evaluate("jet.pt", variables, engine=engine)
 
 
+class _LabelledColumn:
+    """What makes a pandas Series a trap: indexing it by name reads a row label."""
+
+    iloc = None
+    ndim = 1
+
+    def __getitem__(self, label):
+        return {"pt": 1.0, "eta": 2.0}[label]
+
+
+def test_dotted_name_does_not_read_a_row_label():
+    with pytest.raises(NameError, match=r"for: jet\.pt\.$"):
+        formulate.evaluate("jet.pt", {"jet": _LabelledColumn()})
+
+
+def test_dotted_name_does_not_read_a_dataframe_index():
+    pd = pytest.importorskip("pandas")
+    data = pd.DataFrame({"jet": [1.0, 2.0]}, index=["pt", "eta"])
+    with pytest.raises(NameError, match=r"for: jet\.pt\.$"):
+        formulate.evaluate("jet.pt * 2", data)
+
+
+def test_dotted_name_reads_a_column_of_a_nested_dataframe():
+    pd = pytest.importorskip("pandas")
+    data = {"jet": pd.DataFrame({"pt": [1.0, 2.0]})}
+    np.testing.assert_array_equal(formulate.evaluate("jet.pt * 2", data), [2.0, 4.0])
+
+
 def test_structured_array_missing_name_is_missing():
     data = np.zeros(1, dtype=[("x", "f8")])
     with pytest.raises(NameError, match=r"for: y\.$"):

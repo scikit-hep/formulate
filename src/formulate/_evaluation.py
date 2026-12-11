@@ -171,7 +171,10 @@ def _lookup(variables: Any, name: str) -> Any:
             continue
         if stop == len(parts):
             return value
-        pending.append((value, stop, len(parts)))
+        # A pandas Series indexed by name reads a row label, not a field, so
+        # one is never looked inside.
+        if not (hasattr(value, "iloc") and getattr(value, "ndim", 0) == 1):
+            pending.append((value, stop, len(parts)))
     return _NOT_FOUND
 
 
