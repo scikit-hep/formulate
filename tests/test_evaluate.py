@@ -736,3 +736,37 @@ def test_numexpr_engine_explains_a_too_deeply_nested_expression():
     with pytest.raises(ValueError, match=r"nested parentheses.*engine='numpy'"):
         numexpr_engine(expression)
     np.testing.assert_array_equal(numpy_engine(expression), X * 250)
+
+
+def test_numexpr_engine_reports_other_missing_operations_as_they_are():
+    with pytest.raises(NotImplementedError, match="invert_dd"):
+        numexpr_engine("~x")
+
+
+# --- Bitwise operators ---
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("(n & 4) != 0", [False, False, True, False]),
+        ("(n | 1) == n", [True, False, False, False]),
+        ("n ^ 3", [2, 1, 7, 11]),
+        ("~n", [-2, -3, -5, -9]),
+    ],
+)
+def test_numexpr_bitwise_operators_are_bitwise_in_both_engines(
+    expression, expected, engine
+):
+    result = formulate.evaluate(expression, {"n": N}, engine=engine)
+    np.testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+def test_xor_of_floats_suggests_a_power(engine):
+    with pytest.raises(TypeError, match=r"'\^' is XOR.*'\*\*'.*syntax='root'"):
+        formulate.evaluate("x ^ 2", {"x": X}, engine=engine)
+    jagged = {"v": V}
+    with pytest.raises(TypeError, match="is XOR"):
+        formulate.evaluate("v ^ 2", jagged)

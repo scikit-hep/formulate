@@ -630,6 +630,32 @@ def test_ttreeformula_has_no_bitwise_not(flags_tree):
         formulate.from_numexpr("~flags").to_root()
 
 
+@pytest.mark.parametrize("engine", ["numpy", "numexpr"])
+@pytest.mark.parametrize(
+    ("expr", "syntax"),
+    [(expr, "numexpr") for expr in BIT_MASKS_NUMEXPR]
+    + [(expr, "root") for expr in BIT_MASKS_ROOT],
+    ids=lambda x: x,
+)
+def test_evaluated_bit_mask_matches_root(expr, syntax, engine, flags_tree):
+    parsed = getattr(formulate, f"from_{syntax}")(expr)
+    flags = np.array(FLAG_VALUES, dtype=np.int64)
+    result = formulate.evaluate(parsed, {"flags": flags}, engine=engine)
+    assert tree_eval(parsed.to_root(), flags_tree) == [float(v) for v in result]
+
+
+@pytest.mark.parametrize("expr", ["flags && 4", "flags || 0", "!flags"])
+def test_evaluated_logical_operators_on_integers(expr, flags_tree):
+    """The NumPy engine computes ROOT's logical operators as ROOT does; the
+    NumExpr engine runs NumExpr's bitwise ones, as documented."""
+    data = {"flags": np.array(FLAG_VALUES, dtype=np.int64)}
+    expected = tree_eval(expr, flags_tree)
+    got = formulate.evaluate(expr, data, syntax="root")
+    assert [float(v) for v in got] == expected
+    got = formulate.evaluate(expr, data, syntax="root", engine="numexpr")
+    assert [float(v) for v in got] != expected
+
+
 LOGICAL_ON_BOOLEANS = [
     "(flags > 1) && (flags < 10)",
     "(flags < 1) || (flags > 10)",

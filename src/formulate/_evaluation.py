@@ -88,6 +88,12 @@ not accepted here: the axis is always the last one, as in ROOT.
 """
 
 
+_XOR_HINT = (
+    "'^' is XOR in NumExpr syntax, which is only defined for integers and "
+    "booleans; use '**' for powers, or pass syntax='root', where '^' is a power."
+)
+
+
 @dataclass(frozen=True, slots=True)
 class _Evaluator:
     """What evaluating a tree needs, as `_Backend` is what rendering one needs.
@@ -272,18 +278,29 @@ def _numpy_tables() -> tuple[
     def complex_(real: Any, imag: Any) -> Any:
         return np.add(real, np.multiply(imag, 1j))
 
+    def xor(left: Any, right: Any) -> Any:
+        # Bitwise, like the `&`, `|` and `~` it comes with: it is only ever
+        # NumExpr's `^`, which is XOR on integers and on booleans, where it is
+        # also logical. NumPy refuses it on floats, and the likeliest reason
+        # for a float is that `^` was meant as ROOT's power.
+        try:
+            return np.bitwise_xor(left, right)
+        except TypeError as err:
+            raise TypeError(_XOR_HINT) from err
+
     operators: dict[str, Callable[..., Any]] = {
         "pos": np.positive,
         "neg": np.negative,
-        # Logical, not bitwise, whichever language the expression came from.
-        # ROOT's operators are logical, and NumExpr's bitwise ones are meant
-        # for comparisons and other booleans, where the two agree. On
-        # integers they differ -- NumExpr reads `~5` as -6 -- and the NumExpr
-        # engine, which runs NumExpr's own operators, does too.
+        # Logical and bitwise operators are distinct nodes, and each is the
+        # operation it is in the language it came from: ROOT's `&&`, `||` and
+        # `!` are logical, and NumExpr's `&`, `|`, `~` and `^` are bitwise,
+        # so `(flags & 4) != 0` tests a bit. On booleans the two families
+        # agree. The NumExpr engine runs NumExpr's own operators, which has
+        # no logical ones, so there ROOT's are bitwise too.
         "inv": np.logical_not,
         "and": np.logical_and,
         "or": np.logical_or,
-        "xor": np.logical_xor,
+        "xor": xor,
         "bitnot": np.invert,
         "bitand": np.bitwise_and,
         "bitor": np.bitwise_or,
@@ -460,6 +477,11 @@ def _evaluate_numexpr(ast: "AST", variables: Any) -> Any:
         # An empty global_dict stops NumExpr from looking for anything in the
         # caller's frame; every name it needs is in local_dict.
         result = evaluate(source, local_dict=local_dict, global_dict={})
+    except NotImplementedError as err:
+        # NumExpr has no opcode for `^` on floats; see the NumPy engine's xor.
+        if "'xor_" in str(err):
+            raise TypeError(_XOR_HINT) from err
+        raise
     except SyntaxError as err:
         # NumExpr compiles the source with Python's parser, which limits how
         # deeply parentheses nest, and `to_numexpr` parenthesizes every
