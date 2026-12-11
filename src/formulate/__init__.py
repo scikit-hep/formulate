@@ -44,6 +44,9 @@ __all__ = ["from_numexpr", "from_root", "evaluate", "ParseError", "__version__"]
 _SYNTAXES = ("numexpr", "root")
 """The values `syntax` accepts in :func:`evaluate`."""
 
+_COMPARISONS = frozenset({"lt", "gt", "lte", "gte", "eq", "neq"})
+"""Canonical names of the comparison operators."""
+
 
 @functools.cache
 def _get_parser(parser_type: Literal["root", "numexpr"]) -> lark.Lark:
@@ -118,6 +121,55 @@ def from_numexpr(exp: str) -> AST.AST:
     return toast.toast(ptree)
 
 
+def _parse_numexpr_or_hint_root(exp: str) -> AST.AST:
+    """:func:`from_numexpr`, but suggesting ``syntax='root'`` where that parses.
+
+    `evaluate` reads a string as NumExpr unless told otherwise, so a ROOT cut
+    such as ``a && b`` fails there, with suggestions for rewriting it in
+    NumExpr. Trying ROOT costs nothing unless NumExpr has already failed.
+    """
+    try:
+        ptree = _get_parser("numexpr").parse(exp)
+    except lark.LarkError as e:
+        hint = "pass syntax='root'" if _is_unambiguous_root(exp) else None
+        raise exceptions.debug_numexpr(exp, e, root_hint=hint) from e
+    return toast.toast(ptree)
+
+
+def _is_unambiguous_root(exp: str) -> bool:
+    """Whether `exp` is valid ROOT, and suggesting ROOT could not mislead.
+
+    It could wherever the two languages read the same text differently, since
+    someone who wrote for NumExpr, that is, Python, would get a different
+    expression without being told:
+
+    * ``^`` is a power in ROOT and XOR in NumExpr.
+    * ``&`` and ``|`` bind looser than a comparison in ROOT, as in C++, and
+      tighter in NumExpr, so ROOT reads ``a & b == 0`` as ``a & (b == 0)``.
+    * NumExpr refuses a chained comparison such as ``a < x < b``, and ROOT
+      reads it as ``(a < x) < b``, which is not what it means in Python.
+
+    The last two show up in the parsed expression as an operation one of
+    whose operands is a comparison, so they are held back whether or not the
+    comparison was parenthesized; the hint is only a convenience.
+    """
+    if "^" in exp:
+        return False
+    try:
+        ast = from_root(exp)
+    except (ParseError, SyntaxError, ValueError):
+        return False
+    return not any(
+        isinstance(node, AST.BinaryOperator)
+        and node.operator in _COMPARISONS | {"bitand", "bitor"}
+        and any(
+            getattr(child, "operator", None) in _COMPARISONS
+            for child in (node.left, node.right)
+        )
+        for node in ast._walk()
+    )
+
+
 def evaluate(
     expression: str | AST.AST,
     variables: Any = None,  # noqa: ANN401
@@ -158,14 +210,17 @@ def evaluate(
     :returns: an array, or a tuple of arrays for ROOT's ``a:b``. A result
         that would be a scalar is returned as a zero-dimensional NumPy array,
         as NumExpr does.
-    :raises ParseError: if a string `expression` is not valid `syntax`.
+    :raises ParseError: if a string `expression` is not valid `syntax`. If
+        it is not valid NumExpr but is valid ROOT, such as ``a && b``, the
+        message suggests ``syntax='root'``.
     :raises NameError: if a variable is missing from `variables`. Every
         missing name is listed.
     :raises ValueError: if the engine cannot compute the expression, a
         function gets the wrong number of arguments, a bare constant name is
         also in `variables`, or `syntax` or `engine` is unknown.
-    :raises IndexError: if ``arr[i]`` reaches past the end of a NumPy array.
-        Past the end of an awkward entry, the value is missing instead.
+    :raises IndexError: if ``arr[i]`` reaches past the end of a NumPy array,
+        or ``arr`` has no axis to index besides the entries, as a 1-D array
+        does. Past the end of an awkward entry, the value is missing instead.
     :raises TypeError: if an operation is not defined for the types it is
         given, or a value is a NumPy array of Python objects, which is how
         uproot's ``library="np"`` gives a jagged branch.
@@ -189,8 +244,11 @@ def evaluate(
         msg = f"Unknown syntax {syntax!r}; expected one of {expected}."
         raise ValueError(msg)
     if isinstance(expression, str):
-        parse = from_numexpr if syntax == "numexpr" else from_root
-        expression = parse(expression)
+        expression = (
+            _parse_numexpr_or_hint_root(expression)
+            if syntax == "numexpr"
+            else from_root(expression)
+        )
     elif not isinstance(expression, AST.AST):
         msg = (
             f"The expression must be a string or a parsed expression, not "

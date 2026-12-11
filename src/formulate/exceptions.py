@@ -72,7 +72,9 @@ def debug_root(exp: str, error: lark.LarkError) -> ParseError:
     return _build_parse_error(exp, error, suggestions)
 
 
-def debug_numexpr(exp: str, error: lark.LarkError) -> ParseError:
+def debug_numexpr(
+    exp: str, error: lark.LarkError, *, root_hint: str | None = None
+) -> ParseError:
     """Turn a lark failure on a NumExpr expression into a :class:`ParseError`.
 
     Suggests the NumExpr spelling of the logical operators when the expression
@@ -81,8 +83,14 @@ def debug_numexpr(exp: str, error: lark.LarkError) -> ParseError:
 
     :param exp: the expression that failed to parse.
     :param error: the error lark raised for it.
+    :param root_hint: how to read `exp` as ROOT instead, given only if it is
+        valid ROOT syntax; it is then the first suggestion.
     """
     suggestions = []
+    if root_hint is not None:
+        suggestions.append(
+            f"- This is valid ROOT syntax. If it was written for ROOT, {root_hint}."
+        )
     if "&&" in exp or " and " in exp:
         suggestions.append("- Use '&' instead of '&&' or 'and'.")
     if "||" in exp or " or " in exp:

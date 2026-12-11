@@ -270,7 +270,7 @@ Common functions
    * - ``log2``
      - ``TMath::Log2``
      - —
-     - —
+     - ``np.log2``
    * - ``log10``
      - ``TMath::Log10``
      - ``log10``
@@ -693,7 +693,7 @@ non-negative integer literal, and:
 
 * every function with a Python spelling in the tables above, computed with that
   NumPy function -- ``TMath::Min`` and ``TMath::Max`` included;
-* ``log2``, ``complex``, ``length`` and the array reductions ``sum``, ``prod``,
+* ``complex``, ``length`` and the array reductions ``sum``, ``prod``,
   ``min`` and ``max``, even where the Python column has a dash;
 * every constant, including ``inf``, ``neginf`` and ``nan``.
 

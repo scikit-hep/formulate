@@ -29,6 +29,12 @@ languages (see :doc:`issues`):
 
    formulate.evaluate("px > 2 && TMath::Sqrt(py) < 2.5", data, syntax="root")
 
+Without it, a ROOT expression that is not valid NumExpr, such as this one,
+fails to parse, and the ``ParseError`` suggests passing ``syntax="root"``.
+It does not where ROOT reads the expression differently from NumExpr, as
+with ``^``, a power in ROOT and XOR in NumExpr, since the expression could
+have been meant either way.
+
 ``variables`` can be anything indexed by name: a ``dict`` of arrays, an
 awkward record array or a NumPy structured array. Lists are converted to NumPy
 arrays, as is any other kind of array, so a pandas ``DataFrame`` works as a
@@ -258,7 +264,7 @@ in what they accept; :ref:`issues-engines` lists where they also differ in what
 they compute.
 
 The NumPy engine supports every function that has a :meth:`~formulate.AST.AST.to_python`
-spelling, plus ``log2``, ``complex``, ``length`` and the reductions; the
+spelling, plus ``complex``, ``length`` and the reductions; the
 :ref:`expressions-evaluation` section of the expressions page has the details.
 
 Jagged data
@@ -305,12 +311,26 @@ branch with more than one dimension, such as ``f[2][3]/D``:
 ``pt[i]`` picks position ``i`` in every entry. An entry too short to have it
 gives a missing value, where ROOT gives no value for that entry. On a NumPy
 array, which cannot have short entries, an index past the end raises
-``IndexError``. Only non-negative integer literals can be used as indices, so
-an index that varies per entry, such as ``pt[n - 1]``, is rejected.
+``IndexError``. Since the first axis is the entries, ``pt`` needs a second one
+to index, so a 1-D array, one value per entry, raises ``IndexError`` too. Only
+non-negative integer literals can be used as indices, so an index that varies
+per entry, such as ``pt[n - 1]``, is rejected.
 
 .. jupyter-execute::
 
    print(formulate.evaluate("pt[1]", events, syntax="root"))
+
+A comparison of a missing value is missing too, so a cut on ``pt[1]`` is
+neither true nor false for an entry with fewer than two ``pt``, and selecting
+with it keeps that entry, as ``None``. ROOT skips such an entry, which
+``ak.fill_none`` with ``False`` reproduces:
+
+.. jupyter-execute::
+
+   cut = formulate.evaluate("pt[1] > 25", events, syntax="root")
+   print(cut)
+   print(events[cut].met)
+   print(events[ak.fill_none(cut, False)].met)
 
 A missing value stays missing through a reduction, so for a doubly nested
 ``w``, ``Sum$(w[0])`` is missing in an entry with no inner vectors, where ROOT

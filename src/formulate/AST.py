@@ -19,6 +19,7 @@ how "this construct has no faithful equivalent here" is expressed, and raises
 ``ValueError`` rather than emitting something subtly different.
 """
 
+import functools
 import typing
 from abc import ABCMeta, abstractmethod
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -37,6 +38,7 @@ from .identifiers import (
     NUMEXPR_CONSTANTS,
     NUMEXPR_FUNCTIONS,
     NUMEXPR_OPERATOR_SYMBOLS,
+    OPERATOR_DISPLAY_NAMES,
     PYTHON_BINARY_FUNCTIONS,
     PYTHON_CONSTANTS,
     PYTHON_FUNCTIONS,
@@ -108,6 +110,12 @@ _PYTHON = _Backend(
     binary_functions=PYTHON_BINARY_FUNCTIONS,
     attribute_names=True,
 )
+
+
+def _unsupported_operator(operator: str, backend: _Backend) -> str:
+    """The message for an operator `backend` cannot spell."""
+    display = OPERATOR_DISPLAY_NAMES.get(operator, f'"{operator}"')
+    return f"Operator {display} is not supported in {backend.name}."
 
 
 class AST(metaclass=ABCMeta):
@@ -458,8 +466,7 @@ class UnaryOperator(AST):
             return lambda operand: f"{name}({operand})"
         symbol = backend.operator_symbols.get(self.operator)
         if symbol is None:
-            msg = f'Operator "{self.operator}" is not supported in {backend.name}.'
-            raise ValueError(msg)
+            raise ValueError(_unsupported_operator(self.operator, backend))
         return lambda operand: f"({symbol}{operand})"
 
     def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:
@@ -492,8 +499,7 @@ class BinaryOperator(AST):
             return lambda left, right: f"{name}({left}, {right})"
         symbol = backend.operator_symbols.get(self.operator)
         if symbol is None:
-            msg = f'Operator "{self.operator}" is not supported in {backend.name}.'
-            raise ValueError(msg)
+            raise ValueError(_unsupported_operator(self.operator, backend))
         # A comma is punctuation rather than an operator: it hugs the operand on
         # its left, so it renders as ``x, y`` and not as ``x , y``.
         separator = f"{symbol} " if symbol == "," else f" {symbol} "
@@ -511,6 +517,11 @@ class BinaryOperator(AST):
             return lambda left, right: (left, right)
         # Every engine implements every operator.
         return evaluator.operators[self.operator]
+
+
+def _is_integer_literal(node: AST) -> typing.TypeGuard[Literal]:
+    """Whether `node` is a literal integer, as an index must be."""
+    return isinstance(node, Literal) and isinstance(node.value, int)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -550,17 +561,30 @@ class Matrix(AST):
         # `arr[n - 1]`, selects a different element in every row, which plain
         # indexing cannot express; only fixed positions are supported.
         for index in self.indices:
-            if not (
-                isinstance(index, Literal)
-                and isinstance(index.value, int)
-                and index.value >= 0
+            if _is_integer_literal(index) and index.value >= 0:
+                continue
+            # Only ROOT can index, so its spelling is the one written, without
+            # the parentheses ROOT renders every operator in. Anything else,
+            # such as `(x + 1)[0]`, can start with one that does not enclose
+            # all of it.
+            written = index.to_root()
+            if isinstance(index, (UnaryOperator, BinaryOperator)):
+                written = written[1:-1]
+            # The parser reads `-1` as a negation of `1`, but a literal built
+            # directly can be negative too.
+            if _is_integer_literal(index) or (
+                isinstance(index, UnaryOperator)
+                and index.operator == "neg"
+                and _is_integer_literal(index.operand)
             ):
-                msg = (
-                    f"Only non-negative integer literals can be used as indices "
-                    f"in {evaluator.name}, not {index}."
-                )
-                raise ValueError(msg)
-        return evaluator.index
+                written = f"{written}; negative indices are not supported"
+            msg = (
+                f"Only non-negative integer literals can be used as indices in "
+                f"{evaluator.name}, not {written}."
+            )
+            raise ValueError(msg)
+        # The node itself, for the error to name what was being indexed.
+        return functools.partial(evaluator.index, self)
 
 
 @dataclass(frozen=True, slots=True, eq=False)

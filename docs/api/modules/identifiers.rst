@@ -43,3 +43,4 @@ Alternative spellings a parser may encounter, mapped onto one canonical name.
 .. autodata:: formulate.identifiers.CONSTANTS_ALIASES
 .. autodata:: formulate.identifiers.CONSTANTS_FUNCTION_ALIASES
 .. autodata:: formulate.identifiers.FUNCTION_DISPLAY_NAMES
+.. autodata:: formulate.identifiers.OPERATOR_DISPLAY_NAMES

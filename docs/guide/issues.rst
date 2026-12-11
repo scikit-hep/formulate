@@ -339,7 +339,7 @@ things is worth knowing about when reading a converted expression:
    >>> formulate.from_numexpr("a^b").to_numexpr()
    '(a ^ b)'
    >>> formulate.from_numexpr("a^b").to_root()
-   ValueError: Operator "xor" is not supported in ROOT.
+   ValueError: Operator "^" (bitwise XOR) is not supported in ROOT.
 
 ROOT has no XOR operator at all, since it spells exponentiation with ``^``, so
 a numexpr expression using XOR cannot be converted.
