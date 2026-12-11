@@ -90,6 +90,12 @@ complaint if a later one would also have matched, so a key that is spelled
 exactly as in the expression always wins. A name that is found nowhere is
 reported as missing, under the name as written.
 
+This order is kept stable, so that code which has to decide beforehand which
+key a name will come from, such as code that reads only the branches an
+expression uses, can follow the same rule. Finding a name may index
+``variables``, and what is found in it, several times, once for each key
+tried, so indexing should not be expensive or have side effects.
+
 ROOT's own rules for a dotted name depend on how the tree was written, and in
 one corner they differ from these; see :ref:`issues-dotted-lookup`.
 
