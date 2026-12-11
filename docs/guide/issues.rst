@@ -231,7 +231,15 @@ the same type from both. They still differ in a few places:
 * NumExpr converts the argument of ``real``, ``imag`` and ``conj`` to a
   complex number first, so ``real(n)`` is ``float64`` there for an integer
   ``n``, and ``conj(x)`` is ``complex128`` for a floating-point ``x``. The
-  ``"numpy"`` engine keeps the argument's type.
+  ``"numpy"`` engine keeps the argument's type, but for a boolean argument,
+  where it follows NumPy: ``conj(b)`` is ``int8``, and ``real(b)`` and
+  ``imag(b)`` are booleans, where NumExpr gives ``complex128`` and
+  ``float64``.
+* The ``"numpy"`` engine compares complex numbers with ``<``, ``>``, ``<=``
+  and ``>=`` lexicographically, real part first, which is NumPy's rule;
+  NumExpr has no such comparisons and raises ``NotImplementedError``. ``min``
+  and ``max`` of complex numbers are lexicographic in both engines, since
+  both reduce with NumPy. ROOT has no complex numbers at all.
 
 .. _issues-fixed-size:
 

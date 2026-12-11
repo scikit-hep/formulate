@@ -621,6 +621,33 @@ def test_abs_of_a_complex_number_is_real():
     assert numexpr_engine("abs(z)", data).tolist() == [5 + 0j]
 
 
+def test_complex_parts_of_booleans_follow_each_library():
+    """A documented difference: NumExpr makes the argument complex first."""
+    data = {"b": np.array([True, False])}
+    for expression, numpy_dtype, numexpr_dtype in (
+        ("conj(b)", "int8", "complex128"),
+        ("real(b)", "bool", "float64"),
+        ("imag(b)", "bool", "float64"),
+    ):
+        assert numpy_engine(expression, data).dtype == numpy_dtype
+        assert numexpr_engine(expression, data).dtype == numexpr_dtype
+
+
+def test_complex_numbers_are_ordered_only_by_numpy():
+    """A documented difference: lexicographic, as NumPy orders them, where
+    NumExpr has no ordering of complex numbers; min and max are NumPy's in
+    both engines."""
+    data = {"z": np.array([1 + 2j, 1 + 1j])}
+    np.testing.assert_array_equal(
+        numpy_engine("z > complex(1, 1.5)", data), [True, False]
+    )
+    with pytest.raises(NotImplementedError):
+        numexpr_engine("z > complex(1, 1.5)", data)
+    for engine in _evaluation.ENGINES:
+        assert formulate.evaluate("min(z)", data, engine=engine) == 1 + 1j
+        assert formulate.evaluate("max(z)", data, engine=engine) == 1 + 2j
+
+
 def test_complex_is_complex128():
     data = {"x": np.ones(2, dtype=np.float32)}
     for engine in _evaluation.ENGINES:
