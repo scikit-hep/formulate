@@ -671,3 +671,33 @@ def test_object_arrays_are_refused(engine):
     pt[1] = np.array([3.0, 4.0])
     with pytest.raises(TypeError, match="library='ak'"):
         formulate.evaluate("Sum$(pt)", {"pt": pt}, syntax="root", engine=engine)
+
+
+# --- Awkward Min$ and Max$ ---
+
+
+@pytest.mark.parametrize("function", ["Min$", "Max$"])
+def test_awkward_min_and_max_keep_float32(function):
+    v = ak.values_astype(V, np.float32)
+    result = numpy_engine(f"{function}(v)", {"v": v}, "root")
+    assert str(ak.type(result)) == "3 * float32"
+    empty = ak.Array(np.array([], dtype=np.float32))
+    result = numpy_engine(f"{function}(v)", {"v": empty}, "root")
+    assert result.dtype == np.float32
+    assert result == 0
+
+
+def test_awkward_min_keeps_missing_entries_missing():
+    """Only an entry with nothing in it is 0; a missing one stays missing, as
+    it does for Sum$ and Length$."""
+    v = ak.Array([[1.0, 2.0], None, [], [None]])
+    data = {"v": v}
+    assert numpy_engine("Min$(v)", data, "root").to_list() == [1.0, None, 0.0, 0.0]
+    assert numpy_engine("Sum$(v)", data, "root").to_list() == [3.0, None, 0.0, 0.0]
+    assert numpy_engine("Length$(v)", data, "root").to_list() == [2, None, 0, 1]
+
+
+def test_awkward_min_of_only_missing_values():
+    result = formulate.evaluate("min(x)", {"x": ak.Array([None, None])})
+    assert result == 0
+    assert result.dtype == np.float64

@@ -229,21 +229,32 @@ def _numpy_tables() -> tuple[
     def reduction(name: str) -> Callable[[Any], Any]:
         reduce = getattr(np, name)
         # What ROOT's Min$ and Max$ give for an entry with no elements, rather
-        # than None or an error.
-        empty = 0 if name in {"min", "max"} else None
+        # than None or an error. Sum$ and the product have an identity of
+        # their own, and NumPy and awkward both already give it.
+        fills_empty = name in {"min", "max"}
 
         def apply(array: Any) -> Any:
             if (ak := _awkward(array)) is not None:
-                result = getattr(ak, name)(array, axis=-1)
-                if empty is None:
-                    return result
-                # A 1-D array reduces to a scalar, or to None if it is empty,
-                # neither of which fill_none accepts.
+                if not fills_empty:
+                    return getattr(ak, name)(array, axis=-1)
+                # Without mask_identity, an empty entry gets the reduction's
+                # identity, such as inf, instead of None, so the result has an
+                # option type only where the input already had one, and a
+                # missing entry stays missing. ak.count, which skips missing
+                # values, finds the entries with nothing to reduce: those are
+                # replaced with a 0 of the input's own dtype, since a Python 0
+                # would widen float32 to float64.
+                result = getattr(ak, name)(array, axis=-1, mask_identity=False)
+                dtype = _awkward_dtype(array)
+                zero = (np.float64 if dtype is None else dtype.type)(0)
+                empty = ak.count(array, axis=-1) == 0
+                # A 1-D array reduces to a NumPy scalar, which ak.where does
+                # not accept.
                 if isinstance(result, ak.Array):
-                    return ak.fill_none(result, empty)
-                return empty if result is None else result
+                    return ak.where(empty, zero, result)
+                return zero if empty else result
             shape = np.shape(array)
-            if empty is not None and shape and shape[-1] == 0:
+            if fills_empty and shape and shape[-1] == 0:
                 return np.zeros(shape[:-1], dtype=getattr(array, "dtype", None))
             return reduce(array, axis=-1)
 
@@ -306,6 +317,20 @@ def _numpy_tables() -> tuple[
         "nan": math.nan,
     }
     return operators, functions, constants
+
+
+def _awkward_dtype(array: Any) -> Any:
+    """The NumPy dtype of the numbers in an awkward array, or None.
+
+    Read from the array's form, the innermost of its nested list and option
+    types, so no data is touched. None means there is no single dtype: the
+    array holds records, or only missing values.
+    """
+    form = array.layout.form
+    while hasattr(form, "content"):
+        form = form.content
+    primitive = getattr(form, "primitive", None)
+    return None if primitive is None else extras.numpy().dtype(primitive)
 
 
 def _index(array: Any, *indices: int) -> Any:
