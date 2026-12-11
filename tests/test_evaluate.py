@@ -906,7 +906,16 @@ def test_indexing_past_the_end_raises():
 
 @pytest.mark.parametrize(
     ("index", "written"),
-    [("n", "n"), ("1.0", "1.0"), ("n - 1", "n - 1"), ("+1", "+1")],
+    [
+        ("n", "n"),
+        ("1.0", "1.0"),
+        ("n - 1", "n - 1"),
+        ("+1", "+1"),
+        # Not a negative integer, so not reported as one.
+        ("-1.5", "-1.5"),
+        # Starts with a parenthesis that does not enclose all of it.
+        ("(n + 1)[0]", "(n + 1)[0]"),
+    ],
 )
 def test_only_literal_indices_are_supported(index, written):
     """The index is named as written in ROOT, not in the AST's canonical form."""
@@ -923,6 +932,16 @@ def test_negative_indices_say_they_are_unsupported():
         ValueError, match=r"not -1; negative indices are not supported\.$"
     ):
         numpy_engine("m[-1]", {"m": M}, "root")
+
+
+def test_negative_literal_indices_are_rejected():
+    """The parser reads `-1` as a negation, but a literal built directly can
+    be negative, and NumPy would read it as counting from the end."""
+    node = formulate.AST.Matrix(formulate.AST.Symbol("m"), (formulate.AST.Literal(-1),))
+    with pytest.raises(
+        ValueError, match=r"not -1; negative indices are not supported\.$"
+    ):
+        node.evaluate({"m": M})
 
 
 @pytest.mark.parametrize(
@@ -948,6 +967,15 @@ def test_indexing_without_an_axis_to_index_says_why(expression, variables, ndim)
     assert message.startswith(f"Cannot compute {expression}, since ")
     count = expression.count("[")
     assert f"needs at least {count + 1}, such as a 2-D or jagged array" in message
+
+
+def test_indexing_entries_of_different_depths_says_why():
+    """Awkward gives such a union array no depth, reporting -1."""
+    with pytest.raises(
+        IndexError,
+        match=r"^Cannot compute u\[0\], since the entries of u have different depths",
+    ):
+        numpy_engine("u[0]", {"u": ak.Array([[1, 2], 3, [4]])}, "root")
 
 
 def test_indexing_a_jagged_array_past_the_end_is_still_missing():
@@ -1182,6 +1210,13 @@ def test_numexpr_suggestions_are_kept_with_the_root_hint():
         "0 < x < 1",
         "0 < x < 1 && a",
         "a == b != x",
+        # `^` is a power in ROOT and XOR in NumExpr.
+        "a ^ b && x",
+        "a ** b ^ 2 || x",
+        # `&` and `|` bind looser than a comparison in ROOT and tighter in
+        # NumExpr, so ROOT reads these as `a & (b == 0)` and `(a == b) | x`.
+        "a & b == 0 && x",
+        "a == b | x && a",
     ],
 )
 def test_root_syntax_is_not_suggested_when_it_would_not_help(expression):
@@ -1195,6 +1230,14 @@ def test_root_syntax_is_only_suggested_by_evaluate():
     with pytest.raises(formulate.ParseError) as info:
         formulate.from_numexpr("a && b")
     assert "syntax='root'" not in str(info.value)
+
+
+@pytest.mark.parametrize("expression", ["a ** 2 > 1 && b", "(a & b) && x"])
+def test_root_syntax_is_suggested_where_both_languages_agree(expression):
+    """A power spelled `**`, and `&` without a comparison as an operand, mean
+    the same in both."""
+    with pytest.raises(formulate.ParseError, match=re.escape(ROOT_HINT)):
+        formulate.evaluate(expression, {"a": X, "b": Y, "x": X})
 
 
 def test_a_parenthesized_comparison_of_comparisons_still_gets_the_hint():

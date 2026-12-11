@@ -519,6 +519,11 @@ class BinaryOperator(AST):
         return evaluator.operators[self.operator]
 
 
+def _is_integer_literal(node: AST) -> typing.TypeGuard[Literal]:
+    """Whether `node` is a literal integer, as an index must be."""
+    return isinstance(node, Literal) and isinstance(node.value, int)
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class Matrix(AST):
     """An indexed access, ``var[i]`` or ``var[i][j]``.
@@ -556,18 +561,21 @@ class Matrix(AST):
         # `arr[n - 1]`, selects a different element in every row, which plain
         # indexing cannot express; only fixed positions are supported.
         for index in self.indices:
-            if isinstance(index, Literal) and isinstance(index.value, int):
+            if _is_integer_literal(index) and index.value >= 0:
                 continue
             # Only ROOT can index, so its spelling is the one written, without
-            # the parentheses an operation is rendered in, which enclose all
-            # of it whenever the rendering starts with one.
+            # the parentheses ROOT renders every operator in. Anything else,
+            # such as `(x + 1)[0]`, can start with one that does not enclose
+            # all of it.
             written = index.to_root()
-            if written.startswith("("):
+            if isinstance(index, (UnaryOperator, BinaryOperator)):
                 written = written[1:-1]
-            if (
+            # The parser reads `-1` as a negation of `1`, but a literal built
+            # directly can be negative too.
+            if _is_integer_literal(index) or (
                 isinstance(index, UnaryOperator)
                 and index.operator == "neg"
-                and isinstance(index.operand, Literal)
+                and _is_integer_literal(index.operand)
             ):
                 written = f"{written}; negative indices are not supported"
             msg = (

@@ -139,17 +139,29 @@ def _parse_numexpr_or_hint_root(exp: str) -> AST.AST:
 def _is_unambiguous_root(exp: str) -> bool:
     """Whether `exp` is valid ROOT, and suggesting ROOT could not mislead.
 
-    It could for a chained comparison: NumExpr refuses ``a < x < b``, and ROOT
-    reads it as C++ does, ``(a < x) < b``, which is not what someone writing
-    for NumExpr, that is, Python, meant by it.
+    It could wherever the two languages read the same text differently, since
+    someone who wrote for NumExpr, that is, Python, would get a different
+    expression without being told:
+
+    * ``^`` is a power in ROOT and XOR in NumExpr.
+    * ``&`` and ``|`` bind looser than a comparison in ROOT, as in C++, and
+      tighter in NumExpr, so ROOT reads ``a & b == 0`` as ``a & (b == 0)``.
+    * NumExpr refuses a chained comparison such as ``a < x < b``, and ROOT
+      reads it as ``(a < x) < b``, which is not what it means in Python.
+
+    The last two show up in the parsed expression as an operation one of
+    whose operands is a comparison, so they are held back whether or not the
+    comparison was parenthesized; the hint is only a convenience.
     """
+    if "^" in exp:
+        return False
     try:
         ast = from_root(exp)
     except (ParseError, SyntaxError, ValueError):
         return False
     return not any(
         isinstance(node, AST.BinaryOperator)
-        and node.operator in _COMPARISONS
+        and node.operator in _COMPARISONS | {"bitand", "bitor"}
         and any(
             getattr(child, "operator", None) in _COMPARISONS
             for child in (node.left, node.right)

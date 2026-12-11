@@ -675,6 +675,15 @@ def _index(node: "Matrix", array: Any, *indices: int) -> Any:
     # this, NumPy reports too many indices for one more than were written, and
     # awkward an axis past the array's depth.
     ndim = array.ndim if ak is not None else extras.numpy().ndim(array)
+    # Awkward has no single depth for a union of entries of different depths,
+    # such as `[[1, 2], 3]`, and reports -1.
+    if ndim < 0:
+        msg = (
+            f"Cannot compute {node.to_root()}, since the entries of "
+            f"{node.var.to_root()} have different depths, so an index cannot "
+            f"pick the same position within every entry."
+        )
+        raise IndexError(msg)
     if ndim <= len(indices):
         written = node.to_root()
         msg = (

@@ -31,6 +31,9 @@ languages (see :doc:`issues`):
 
 Without it, a ROOT expression that is not valid NumExpr, such as this one,
 fails to parse, and the ``ParseError`` suggests passing ``syntax="root"``.
+It does not where ROOT reads the expression differently from NumExpr, as
+with ``^``, a power in ROOT and XOR in NumExpr, since the expression could
+have been meant either way.
 
 ``variables`` can be anything indexed by name: a ``dict`` of arrays, an
 awkward record array or a NumPy structured array. Lists are converted to NumPy
