@@ -248,31 +248,12 @@ class AST(metaclass=ABCMeta):
         *,
         engine: typing.Literal["numpy", "numexpr"] = "numpy",
     ) -> Any:  # noqa: ANN401
-        """Compute the expression's value on arrays.
+        """Compute the expression on arrays.
 
         This is :func:`formulate.evaluate` for an expression that has already
-        been parsed; see there for what the engines do and how the operators
-        and functions behave.
-
-        :param variables: what each variable in the expression is bound to:
-            anything that can be indexed by name, such as a ``dict`` of
-            arrays, an awkward record array or a NumPy structured array. It
-            may be omitted when the expression has no variables.
-        :param engine: ``"numpy"`` (the default) or ``"numexpr"``.
-        :returns: an array, or a tuple of arrays for ROOT's ``a:b``.
-        :raises NameError: if a variable is missing from `variables`.
-        :raises ValueError: if the expression uses something the engine has
-            no equivalent for, calls a function with the wrong number of
-            arguments, names a constant by a bare name that `variables` also
-            has a value for, or `engine` is not a known engine.
-        :raises TypeError: if a value is a NumPy array of Python objects,
-            ``^`` (XOR) is applied to floating-point numbers, or an operation
-            is not defined for the types it is given.
-        :raises IndexError: if ``arr[i]`` is past the end of a NumPy array.
-        :raises NotImplementedError: with the ``"numexpr"`` engine, if
-            NumExpr has no implementation of an operation for the types it is
-            given, such as ``~`` on floating-point numbers.
-        :raises ModuleNotFoundError: if the engine's library is not installed.
+        been parsed, which is worth doing when the same expression is computed
+        on many batches of data; see there for the parameters, the result and
+        the errors.
 
         .. code-block:: pycon
 
