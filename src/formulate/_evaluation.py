@@ -285,7 +285,7 @@ def _numpy_tables() -> tuple[
         fills_empty = name in {"min", "max"}
 
         def apply(array: Any) -> Any:
-            array = per_entry(array)
+            array = per_entry(_typed(array))
             if (ak := _awkward(array)) is not None:
                 if not fills_empty:
                     return getattr(ak, name)(array, axis=-1)
@@ -356,20 +356,46 @@ def _numpy_tables() -> tuple[
         return apply
 
     def floating(function: Callable[..., Any]) -> Callable[..., Any]:
-        # See FLOATING. An integer literal is left as it is: it takes the type
-        # of what it is combined with, so `arctan2(x, 2)` stays float32, as in
-        # NumExpr, and on its own NumPy already makes it a float64.
+        # See FLOATING. An integer literal next to an array is left as it is:
+        # it takes the type of what it is combined with, so `arctan2(x, 2)`
+        # stays float32, as in NumExpr.
         def apply(*operands: Any) -> Any:
+            only_literals = all(type(operand) is int for operand in operands)
             return function(
                 *(
                     _astype(operand, np.float64)
-                    if _kind(operand) in {"b", "i", "u"} and type(operand) is not int
+                    if _kind(operand) in {"b", "i", "u"}
+                    and (only_literals or type(operand) is not int)
                     else operand
                     for operand in operands
                 )
             )
 
         return apply
+
+    def literal(operation: Callable[..., Any]) -> Callable[..., Any]:
+        # An operation on integer literals alone gives a Python int, as it
+        # would in Python, rather than the int64 NumPy makes of it: like a
+        # literal, it has no type until it meets one, or until the end, where
+        # it gets NumExpr's (see _typed), so `-3` and `1 + 2` are int32s.
+        def apply(*operands: Any) -> Any:
+            result = operation(*operands)
+            if isinstance(result, np.integer) and all(
+                type(operand) is int for operand in operands
+            ):
+                return int(result)
+            return result
+
+        return apply
+
+    def where(condition: Any, x: Any, y: Any) -> Any:
+        # An integer literal takes the type of the other branch, as it does
+        # in arithmetic, unless that is a literal or a boolean too: then there
+        # is no type to take, and it gets NumExpr's rather than NumPy's int64,
+        # so the usual `where(a > 1, 1, 0)` is an int32 in either engine.
+        if all(type(value) is int or _kind(value) == "b" for value in (x, y)):
+            x, y = _typed(x), _typed(y)
+        return np.where(condition, x, y)
 
     def xor(left: Any, right: Any) -> Any:
         # Bitwise, like the `&`, `|` and `~` it comes with: it is only ever
@@ -412,11 +438,13 @@ def _numpy_tables() -> tuple[
         "eq": np.equal,
         "neq": np.not_equal,
     }
+    operators = {name: literal(operator) for name, operator in operators.items()}
     functions: dict[str, Callable[..., Any]] = {
         name: getattr(np, numpy_name) for name, numpy_name in PYTHON_FUNCTIONS.items()
     }
     functions |= {
         "pow": power,
+        "where": where,
         "log2": np.log2,
         "complex": complex_,
         "length": length,
@@ -465,6 +493,19 @@ def _literal(value: float) -> Any:
     if not -(2**31) <= value < 2**31 and -(2**63) <= value < 2**63:
         return np.int64(value)
     return value
+
+
+def _typed(value: Any) -> Any:
+    """`value`, but an integer that has no type yet given NumExpr's.
+
+    That is an int32, or an int64 if it does not fit in one: what NumExpr
+    makes of an integer literal, where NumPy would make it an int64. Anything
+    else, a boolean included, is returned as it is.
+    """
+    if type(value) is not int:
+        return value
+    np = extras.numpy()
+    return np.int32(value) if -(2**31) <= value < 2**31 else np.int64(value)
 
 
 def _awkward_dtype(array: Any) -> Any:
@@ -601,8 +642,8 @@ def _evaluate_numpy(ast: "AST", variables: Any) -> Any:
     with extras.numpy().errstate(divide="ignore", invalid="ignore"):
         result = fold(ast, lambda node: (node._children(), node._evaluator(ready)))
     if isinstance(result, tuple):
-        return tuple(_as_array(output) for output in result)
-    return _as_array(result)
+        return tuple(_as_array(_typed(output)) for output in result)
+    return _as_array(_typed(result))
 
 
 # --- The NumExpr engine ---

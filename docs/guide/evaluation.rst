@@ -156,7 +156,9 @@ argument. A number written in the expression is typed as NumExpr types it: one
 with a decimal point, or a named constant such as ``pi``, is a ``float64``, so
 ``x * 0.5`` is ``float64`` even for a ``float32`` ``x``. An integer is an
 ``int32``, or an ``int64`` if it does not fit in one, so it leaves the type of
-an array alone (``x * 2`` stays ``float32``). From there, NumPy's rules
+an array alone (``x * 2`` stays ``float32``), and where there is no array
+type to take, as in ``where(a > 1, 1, 0)`` or ``1 + 2``, the result is an
+``int32``. From there, NumPy's rules
 combine the types, which agree with NumExpr's except where noted under
 :ref:`type differences between the engines <issues-engine-types>`.
 

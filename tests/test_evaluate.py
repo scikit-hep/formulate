@@ -361,6 +361,12 @@ AGREE_ON_REAL_NUMBERS = [
     "x * pi",
     "where(x > 1, x, 0)",
     "where(x > 1, x, 0.5)",
+    "where(x > 1, 1, 0)",
+    "where(x > 1, 1, 2.5)",
+    "x * -2",
+    "x - -3",
+    "x * (1 + 2)",
+    "x + (2 - 3)",
     "sqrt(x)",
     "exp(x)",
     "log(x + 1)",
@@ -482,6 +488,72 @@ def test_zero_dimensional_inputs_are_widened(value, engine):
     result = formulate.evaluate("x - 1", {"x": value}, engine=engine)
     assert result.shape == ()
     assert result == -1
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "2",
+        "-3",
+        "1 + 2",
+        "7 % 4",
+        "~1",
+        "1 & 3",
+        "2147483647 + 1",
+        "where(true, 1, 0)",
+        "1 + 2 > 2",
+        "1 / 2",
+    ],
+)
+def test_engines_agree_on_the_type_of_literals(expression):
+    """An integer literal is NumExpr's int32 on its own too, as is any
+    integer computed from literals alone, rather than NumPy's int64."""
+    expected = numexpr_engine(expression)
+    result = numpy_engine(expression)
+    assert result.dtype == expected.dtype
+    assert result == expected
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+@pytest.mark.parametrize(
+    ("expression", "data", "expected"),
+    [
+        ("where(b, 1, 0)", {"b": np.array([True, False])}, "int32"),
+        ("where(b, b, 2)", {"b": np.array([True, False])}, "int32"),
+        ("where(b, 1, b)", {"b": np.array([True, False])}, "int32"),
+        ("where(b, 3000000000, 0)", {"b": np.array([True, False])}, "int64"),
+        (
+            "where(b, 1, n)",
+            {"b": np.array([True]), "n": np.array([5], np.int64)},
+            "int64",
+        ),
+        (
+            "where(b, 1, f)",
+            {"b": np.array([True]), "f": np.ones(1, np.float32)},
+            "float32",
+        ),
+    ],
+)
+def test_integer_literals_in_where_are_int32(expression, data, expected, engine):
+    """Next to nothing but literals and booleans, there is no type for an
+    integer literal to take, so it is NumExpr's int32, as it is there."""
+    assert formulate.evaluate(expression, data, engine=engine).dtype == expected
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+def test_integer_literals_in_jagged_where_are_int32(engine):
+    data = {"a": ak.Array([[0.5, 2.0], [], [3.0]])}
+    result = formulate.evaluate("where(a > 1, 1, 0)", data, engine=engine)
+    assert result.to_list() == [[0, 1], [], [1]]
+    assert str(ak.type(result)) == "3 * var * int32"
+
+
+def test_functions_of_literals_alone_are_float64():
+    """NumExpr computes a function of literals alone in Python, as it parses
+    the expression, so its type there is whatever Python and NumPy make of
+    the answer; the NumPy engine applies FLOATING as it does to an array."""
+    assert numpy_engine("abs(-3)").dtype == np.float64
+    assert numpy_engine("floor(3)").dtype == np.float64
 
 
 @pytest.mark.parametrize("engine", _evaluation.ENGINES)
