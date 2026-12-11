@@ -154,8 +154,8 @@ def evaluate(
         missing name is listed.
     :raises ValueError: if the expression uses something the engine has no
         equivalent for, calls a function with the wrong number of arguments,
-        or uses a constant whose name `variables` also has a value for, or if
-        `syntax` or `engine` is not a known value.
+        or names a constant by a bare name that `variables` also has a value
+        for, or if `syntax` or `engine` is not a known value.
     :raises TypeError: if `expression` is neither a string nor a parsed
         expression, a value is a NumPy array of Python objects (as uproot's
         ``library="np"`` gives for a jagged branch), ``^`` (XOR) is applied to

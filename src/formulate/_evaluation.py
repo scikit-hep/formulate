@@ -25,7 +25,6 @@ from typing import TYPE_CHECKING, Any, Literal
 from . import extras
 from ._traversal import fold
 from .identifiers import (
-    CONSTANTS_ALIASES,
     NUMEXPR_CONSTANTS,
     PYTHON_FUNCTIONS,
     _encode_name,
@@ -99,33 +98,53 @@ def _bind(ast: "AST", variables: Any) -> dict[str, Any]:
 def _check_constants(ast: "AST", variables: Any) -> None:
     """Refuse a value in `variables` that a constant in `ast` would hide.
 
-    The expression reads a name such as ``tau`` as the constant, so an array
-    supplied under that name could never be used, and the result would
-    silently be computed with the constant instead.
+    The expression reads a bare name such as ``tau`` as the constant, so an
+    array supplied under that name could never be used, and the result would
+    silently be computed with the constant instead. Only a constant written as
+    a bare name is a candidate: ``TMath::TwoPi()`` is also ``tau``, but could
+    never have meant a variable, and data with an unrelated ``tau`` branch is
+    common.
     """
     if variables is None:
         return
-    for constant in ast.named_constants:
-        spellings = [constant]
-        spellings += [
-            alias for alias, name in CONSTANTS_ALIASES.items() if name == constant
-        ]
-        for spelling in spellings:
-            # Looked up as `_bind` does, by indexing, so that every container
-            # it accepts is accepted here. A miss is KeyError from a dict, the
-            # IndexError subclass an awkward record array raises, or the
-            # ValueError of a NumPy structured array; a container that cannot
-            # be indexed by name has nothing to hide.
-            try:
-                variables[spelling]
-            except (LookupError, ValueError, TypeError):
-                continue
+    # Imported here because the AST module imports this one.
+    from .AST import Symbol  # noqa: PLC0415
+
+    for node in ast._walk():
+        if not isinstance(node, Symbol) or node.bare_name is None:
+            continue
+        if _has_key(variables, node.bare_name):
             msg = (
-                f"{spelling!r} is read as the constant {constant!r}, so the "
-                f"value given for it in 'variables' cannot be used. Rename that "
-                f"variable."
+                f"{node.bare_name!r} is read as the constant {node.name!r}, so "
+                f"the value given for it in 'variables' cannot be used. Rename "
+                f"that variable."
             )
             raise ValueError(msg)
+
+
+def _has_key(variables: Any, name: str) -> bool:
+    """Whether `variables` has a value for `name`, without reading it.
+
+    Asked of the container rather than found by indexing it, where it can be,
+    so that a lazily loaded array is not loaded just to be checked: the field
+    names of an awkward record array or a NumPy structured array, and ``in``
+    for anything else that supports it (a ``dict``, or a pandas
+    ``DataFrame``, which tests its columns). Anything else is indexed, as
+    `_bind` does; a miss is KeyError from a mapping, the IndexError subclass
+    an awkward record array raises or the ValueError of a structured array,
+    and a container that cannot be indexed by name has nothing to hide.
+    """
+    if (ak := _awkward(variables)) is not None:
+        return name in ak.fields(variables)
+    if isinstance(variables, extras.numpy().ndarray):
+        return name in (variables.dtype.names or ())
+    if hasattr(type(variables), "__contains__"):
+        return name in variables
+    try:
+        variables[name]
+    except (LookupError, ValueError, TypeError):
+        return False
+    return True
 
 
 def _check_dtypes(values: Mapping[str, Any]) -> None:

@@ -116,9 +116,16 @@ expression to NumExpr, and NumExpr's own rules apply instead, which differ for
 ROOT's logical operators on numbers, for booleans in arithmetic and for
 ``**`` with integers; see :ref:`issues-engines`.
 
-A name the expression reads as a constant, such as ``pi`` or ``tau``, cannot
-also be a variable: if ``variables`` has a value for it, evaluation raises
-``ValueError`` rather than silently using the constant.
+A bare name the expression reads as a constant, such as ``pi`` or ``tau``,
+cannot also be a variable: if ``variables`` has a value under that name,
+evaluation raises ``ValueError`` rather than silently using the constant. A
+constant written as a call, such as ``TMath::TwoPi()``, could not have meant a
+variable, so a ``tau`` branch in the same data is no conflict:
+
+.. jupyter-execute::
+
+   events = {"phi": np.array([0.5, 3.0]), "tau": np.array([1.0, 2.0])}
+   formulate.evaluate("TMath::TwoPi() - phi", events, syntax="root")
 
 Engines
 ------------------

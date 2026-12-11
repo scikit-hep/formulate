@@ -262,8 +262,8 @@ class AST(metaclass=ABCMeta):
         :raises NameError: if a variable is missing from `variables`.
         :raises ValueError: if the expression uses something the engine has
             no equivalent for, calls a function with the wrong number of
-            arguments, uses a constant whose name `variables` also has a value
-            for, or `engine` is not a known engine.
+            arguments, names a constant by a bare name that `variables` also
+            has a value for, or `engine` is not a known engine.
         :raises TypeError: if a value is a NumPy array of Python objects,
             ``^`` (XOR) is applied to floating-point numbers, or an operation
             is not defined for the types it is given.
@@ -368,9 +368,17 @@ class Symbol(AST):
     Constants are held under their canonical name (``pi``, ``exp1``) and are
     exactly those names that appear in
     :data:`formulate.identifiers.CONSTANTS`; every other name is a variable.
+
+    ``bare_name`` is the identifier a constant was written as, if it was
+    written as a bare name (``tau`` or ``twopi`` for ``tau``), and None if it
+    was written as a call such as ``TMath::TwoPi()``, or is a variable. It
+    records only whether the constant could have been meant as a variable of
+    that name, which :func:`formulate.evaluate` refuses to guess; nothing
+    else reads it, and every rendering uses the canonical name.
     """
 
     name: str
+    bare_name: str | None = field(default=None, repr=False, kw_only=True)
 
     def _children(self) -> Sequence[AST]:
         return ()

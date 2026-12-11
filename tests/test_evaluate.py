@@ -702,9 +702,69 @@ def test_constants_are_used_when_no_variable_shares_their_name(variables):
     )
 
 
-def test_constants_with_variables_that_cannot_be_indexed_by_name():
+@pytest.mark.parametrize("variables", [[1, 2], 42, np.array([1, 2])])
+def test_constants_with_variables_that_cannot_be_indexed_by_name(variables):
     """Nothing is read from them, so there is nothing for a constant to hide."""
-    assert formulate.evaluate("pi", [1, 2]) == math.pi
+    assert formulate.evaluate("pi", variables) == math.pi
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+@pytest.mark.parametrize(
+    ("expression", "syntax"),
+    [
+        ("TMath::TwoPi() - phi", "root"),
+        ("TMath::Pi() * phi", "root"),
+        ("TMath::C() * phi", "root"),
+        ("c() * phi", "numexpr"),
+        ("twopi - phi", "numexpr"),
+    ],
+)
+def test_a_constant_not_written_as_that_name_hides_nothing(expression, syntax, engine):
+    """tau-lepton branches are common, and a constant written as a call, or
+    under another name, could never have meant them."""
+    events = ak.Array(
+        {"phi": [0.1, 0.2], "tau": [[1.0], []], "pi": [1, 2], "c": [3, 4]}
+    )
+    result = formulate.evaluate(expression, events, syntax=syntax, engine=engine)
+    assert len(result) == 2
+
+
+def test_a_constant_written_as_a_bare_name_is_checked_in_any_container():
+    class Columns:
+        """Indexable by name, but with no other way to ask about a name."""
+
+        def __getitem__(self, name):
+            return {"pi": X, "x": X}[name]
+
+    with pytest.raises(ValueError, match="'pi' is read as the constant 'pi'"):
+        formulate.evaluate("pi * x", Columns())
+    np.testing.assert_allclose(formulate.evaluate("tau * x", Columns()), 2 * np.pi * X)
+
+
+def test_checking_for_a_constant_reads_no_data():
+    """A lazily loaded column is not loaded just to be checked for."""
+
+    class Lazy(dict):
+        def __getitem__(self, name):
+            read.append(name)
+            return super().__getitem__(name)
+
+    read = []
+    variables = Lazy(x=X, tau=X)
+    with pytest.raises(ValueError, match="'tau' is read"):
+        formulate.evaluate("tau * x", variables)
+    formulate.evaluate("pi * x", variables)
+    assert set(read) == {"x"}
+
+
+def test_the_spelling_of_a_constant_is_recorded_only_for_bare_names():
+    """And it leaves the tree canonical: every rendering uses the name."""
+    assert formulate.from_numexpr("twopi").bare_name == "twopi"
+    assert formulate.from_root("tau").bare_name == "tau"
+    assert formulate.from_root("TMath::TwoPi()").bare_name is None
+    assert formulate.from_root("x").bare_name is None
+    assert formulate.from_numexpr("twopi").to_root() == "TMath::TwoPi()"
+    assert repr(formulate.from_numexpr("twopi")) == "Symbol(name='tau')"
 
 
 # --- Object arrays ---
