@@ -11,6 +11,7 @@ is what lets the NumPy engine stand in for it. The jagged semantics -- what
 from __future__ import annotations
 
 import math
+import re
 import sys
 
 import awkward as ak
@@ -903,10 +904,55 @@ def test_indexing_past_the_end_raises():
         numpy_engine("m[2]", {"m": M}, "root")
 
 
-@pytest.mark.parametrize("index", ["n", "1.0", "n - 1"])
-def test_only_literal_indices_are_supported(index):
-    with pytest.raises(ValueError, match="non-negative integer literals"):
+@pytest.mark.parametrize(
+    ("index", "written"),
+    [("n", "n"), ("1.0", "1.0"), ("n - 1", "n - 1"), ("+1", "+1")],
+)
+def test_only_literal_indices_are_supported(index, written):
+    """The index is named as written in ROOT, not in the AST's canonical form."""
+    expected = (
+        "Only non-negative integer literals can be used as indices in the "
+        f"NumPy engine, not {written}."
+    )
+    with pytest.raises(ValueError, match=f"^{re.escape(expected)}$"):
         numpy_engine(f"m[{index}]", {"m": M, "n": N}, "root")
+
+
+def test_negative_indices_say_they_are_unsupported():
+    with pytest.raises(
+        ValueError, match=r"not -1; negative indices are not supported\.$"
+    ):
+        numpy_engine("m[-1]", {"m": M}, "root")
+
+
+@pytest.mark.parametrize(
+    ("expression", "variables", "ndim"),
+    [
+        ("x[0]", {"x": X}, "1 dimension"),
+        ("x[0]", {"x": ak.Array([1.0, 2.0])}, "1 dimension"),
+        ("m[0][1]", {"m": M}, "2 dimensions"),
+        ("w[0][1][0]", {"w": NESTED_VALUES}, "3 dimensions"),
+        ("(x + 1)[0]", {"x": X}, "1 dimension"),
+        ("2[0]", None, "0 dimensions"),
+    ],
+)
+def test_indexing_without_an_axis_to_index_says_why(expression, variables, ndim):
+    """The first axis is the entries, so `x[0]` needs a second one.
+
+    NumPy would report two indices where one was written, and awkward an axis
+    past the array's depth.
+    """
+    with pytest.raises(IndexError, match=f"has {ndim}\\. The first axis") as info:
+        numpy_engine(expression, variables, "root")
+    message = str(info.value)
+    assert message.startswith(f"Cannot compute {expression}, since ")
+    count = expression.count("[")
+    assert f"needs at least {count + 1}, such as a 2-D or jagged array" in message
+
+
+def test_indexing_a_jagged_array_past_the_end_is_still_missing():
+    """The dimension check does not turn a short entry into an error."""
+    assert numpy_engine("v[2]", {"v": V}, "root").to_list() == [3.0, None, None]
 
 
 # --- Jagged semantics, as measured in ROOT ---
@@ -1101,6 +1147,61 @@ def test_syntax_selects_the_parser():
 def test_parse_errors_propagate():
     with pytest.raises(formulate.ParseError):
         formulate.evaluate("x &&", syntax="root")
+
+
+ROOT_HINT = "This is valid ROOT syntax. If it was written for ROOT, pass syntax='root'."
+
+
+@pytest.mark.parametrize("expression", ["a && b", "a || !b", "x[0] > 1", "a:b"])
+def test_root_syntax_is_suggested_when_numexpr_fails(expression):
+    with pytest.raises(formulate.ParseError) as info:
+        formulate.evaluate(expression, {"a": X, "b": Y, "x": M})
+    message = str(info.value)
+    assert ROOT_HINT in message
+    # It comes first, ahead of the suggestions for rewriting as NumExpr, which
+    # are kept.
+    suggestions = message.split("how to fix the error:\n")[1]
+    assert suggestions.startswith(f"- {ROOT_HINT}")
+
+
+def test_numexpr_suggestions_are_kept_with_the_root_hint():
+    with pytest.raises(formulate.ParseError, match="Use '&' instead of '&&'"):
+        formulate.evaluate("a && b", {"a": X, "b": Y})
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        # Valid in neither language.
+        "a &&",
+        "a and b",
+        # Valid ROOT syntax, but not a valid expression.
+        "Foo(a) && b",
+        # ROOT reads these as C++ does, `(0 < x) < 1`, which is not what a
+        # chained comparison means to someone who wrote it for NumExpr.
+        "0 < x < 1",
+        "0 < x < 1 && a",
+        "a == b != x",
+    ],
+)
+def test_root_syntax_is_not_suggested_when_it_would_not_help(expression):
+    with pytest.raises(formulate.ParseError) as info:
+        formulate.evaluate(expression, {"a": X, "b": Y, "x": X})
+    assert "syntax='root'" not in str(info.value)
+
+
+def test_root_syntax_is_only_suggested_by_evaluate():
+    """`from_numexpr` was asked for NumExpr, and has no `syntax` to pass."""
+    with pytest.raises(formulate.ParseError) as info:
+        formulate.from_numexpr("a && b")
+    assert "syntax='root'" not in str(info.value)
+
+
+def test_a_parenthesized_comparison_of_comparisons_still_gets_the_hint():
+    """Only a comparison whose operand is a comparison is held back, so one
+    nested inside another operation is no reason to suppress the hint."""
+    with pytest.raises(formulate.ParseError, match=re.escape(ROOT_HINT)):
+        formulate.evaluate("(a < b) + (b < x) > 0 && a", {"a": X, "b": Y, "x": X})
 
 
 # --- Optional dependencies ---

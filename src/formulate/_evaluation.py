@@ -33,7 +33,7 @@ from .identifiers import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover
-    from .AST import AST
+    from .AST import AST, Matrix
 
 ENGINES = ("numpy", "numexpr")
 """The values `engine` accepts."""
@@ -483,7 +483,6 @@ def _numpy_tables() -> tuple[
     functions |= {
         "pow": power,
         "where": where,
-        "log2": np.log2,
         "complex": complex_,
         "length": length,
         **{name: reduction(name) for name in REDUCTIONS},
@@ -613,15 +612,31 @@ def _widen(values: Mapping[str, Any]) -> dict[str, Any]:
     return widened
 
 
-def _index(array: Any, *indices: int) -> Any:
+def _index(node: "Matrix", array: Any, *indices: int) -> Any:
     """Select the same position within every entry, ROOT's ``arr[i]``.
 
     An entry too short to have that position has no value there, as in ROOT; in
     an awkward array that is a missing value. NumPy has no way to express one,
     but nor can a rectangular array have a short entry, so it simply raises
-    IndexError if the position is past the end.
+    IndexError if the position is past the end. `node` is the indexing, for
+    the error raised when `array` has no axis left to index.
     """
-    if (ak := _awkward(array)) is not None:
+    ak = _awkward(array)
+    # The first axis is the entries, so every index needs one more. Without
+    # this, NumPy reports too many indices for one more than were written, and
+    # awkward an axis past the array's depth.
+    ndim = array.ndim if ak is not None else extras.numpy().ndim(array)
+    if ndim <= len(indices):
+        written = node.to_root()
+        msg = (
+            f"Cannot compute {written}, since {node.var.to_root()} has {ndim} "
+            f"dimension{'' if ndim == 1 else 's'}. The first axis of an array "
+            f"is the entries, and an index picks a position within every "
+            f"entry, so {written} needs at least {len(indices) + 1}, such as "
+            f"a 2-D or jagged array for one index."
+        )
+        raise IndexError(msg)
+    if ak is not None:
         for axis, index in enumerate(indices, start=1):
             array = ak.pad_none(array, index + 1, axis=axis)
     return array[(slice(None), *indices)]

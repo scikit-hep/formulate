@@ -15,6 +15,7 @@ This release adds evaluation of expressions, alongside bug fixes and maintenance
 ### Features
 
 - `formulate.evaluate()` and `AST.evaluate()` compute an expression on arrays, in either syntax. The default `"numpy"` engine works on NumPy and awkward arrays, jagged ones included, with ROOT's per-entry meaning for `Sum$`, `Min$`, `Length$` and indexing; the `"numexpr"` engine hands the expression to NumExpr. See the [evaluation guide](https://formulate.readthedocs.io/latest/guide/evaluation.html).
+- When `formulate.evaluate()` reads a string as NumExpr, its default, and it is not valid NumExpr but is valid ROOT, as a cut such as `a && b` is, the `ParseError` suggests passing `syntax='root'`.
 - A new `numpy` extra, `pip install formulate[numpy]`, installs what the default engine needs. `formulate.extras` imports the optional libraries with an error that says how to install them.
 
 ### Bug fixes
@@ -28,6 +29,8 @@ This release adds evaluation of expressions, alongside bug fixes and maintenance
 - `named_constants` and `unnamed_constants` ignored the indexed expression itself, so `pi[0]` reported no constants.
 - `from_root()` and `from_numexpr()` accepted arbitrary keyword arguments and silently ignored them, turning a typo into a no-op.
 - Converting `TMath::Min`/`TMath::Max` to numexpr reported the internal name (`Function "tmath_min" is not supported`) rather than what was written.
+- Converting an operator a language lacks reported its internal name, such as `Operator "multi_out" is not supported in NumExpr.` for ROOT's `a:b`. It is now named as written, with what it means: `Operator ":" (several outputs)`, `Operator "^" (bitwise XOR)` and `Operator "~" (bitwise NOT)`.
+- `to_python()` refused `log2` (ROOT's `TMath::Log2`), because the Python function table was derived from NumExpr's, which has no `log2`. It now converts to `np.log2`.
 
 ### Improvements
 

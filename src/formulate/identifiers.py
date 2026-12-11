@@ -260,6 +260,16 @@ FUNCTION_DISPLAY_NAMES = {
 }
 """How to name a function in an error message, where its canonical name is internal."""
 
+# The same for operators, for those that some language cannot spell, which are
+# the ones an error message can name. The symbol alone would be ambiguous: "^"
+# is a power in ROOT, so it is the XOR that ROOT lacks, not the "^".
+OPERATOR_DISPLAY_NAMES = {
+    "bitnot": '"~" (bitwise NOT)',
+    "xor": '"^" (bitwise XOR)',
+    "multi_out": '":" (several outputs)',
+}
+"""How to name an operator in an error message, where its canonical name is internal."""
+
 ARITIES = {
     **dict.fromkeys(
         (
@@ -463,6 +473,8 @@ PYTHON_FUNCTIONS = {
         if name not in ("contains", "complex")
     },
     "pow": "power",
+    # NumExpr has no log2, but ROOT's TMath::Log2 has a NumPy counterpart.
+    "log2": "log2",
     # np.minimum/maximum are the element-wise equivalents of TMath::Min/Max
     "tmath_min": "minimum",
     "tmath_max": "maximum",

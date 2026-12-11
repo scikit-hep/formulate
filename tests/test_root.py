@@ -104,7 +104,9 @@ def test_to_root_is_idempotent(expected):
 def test_bitwise_not_has_no_root_equivalent(source):
     """TTreeFormula has no '~', and ROOT's '!' is a logical NOT: on integers
     '!5' is 0 where '~5' is -6, so translating one to the other is refused."""
-    with pytest.raises(ValueError, match='"bitnot" is not supported in ROOT'):
+    with pytest.raises(
+        ValueError, match=r'^Operator "~" \(bitwise NOT\) is not supported in ROOT\.$'
+    ):
         formulate.from_numexpr(source).to_root()
 
 

@@ -218,7 +218,9 @@ def test_logical_not_cannot_come_back_from_numexpr():
     """``!`` becomes NumExpr's ``~``, which is bitwise and has no ROOT spelling."""
     numexpr = formulate.from_root("!a").to_numexpr()
     assert numexpr == "(~a)"
-    with pytest.raises(ValueError, match='"bitnot" is not supported in ROOT'):
+    with pytest.raises(
+        ValueError, match=r'^Operator "~" \(bitwise NOT\) is not supported in ROOT\.$'
+    ):
         formulate.from_numexpr(numexpr).to_root()
 
 
