@@ -278,6 +278,24 @@ def _numpy_tables() -> tuple[
     def complex_(real: Any, imag: Any) -> Any:
         return np.add(real, np.multiply(imag, 1j))
 
+    def numeric(operation: Callable[..., Any]) -> Callable[..., Any]:
+        # ROOT computes with booleans as the numbers 0 and 1, so the number of
+        # cuts passed is `(a > 1) + (b > 1)`. NumPy's arithmetic on booleans is
+        # logical instead (True + True is True), or refuses outright, as with
+        # `-` and unary `+`, so boolean operands are made integers first.
+        # Multiplying by the weakly-typed Python 1 gives NumPy's default
+        # integer, for NumPy and awkward arrays alike, so that nothing
+        # overflows.
+        def apply(*operands: Any) -> Any:
+            return operation(
+                *(
+                    np.multiply(operand, 1) if _is_boolean(operand) else operand
+                    for operand in operands
+                )
+            )
+
+        return apply
+
     def xor(left: Any, right: Any) -> Any:
         # Bitwise, like the `&`, `|` and `~` it comes with: it is only ever
         # NumExpr's `^`, which is XOR on integers and on booleans, where it is
@@ -289,8 +307,8 @@ def _numpy_tables() -> tuple[
             raise TypeError(_XOR_HINT) from err
 
     operators: dict[str, Callable[..., Any]] = {
-        "pos": np.positive,
-        "neg": np.negative,
+        "pos": numeric(np.positive),
+        "neg": numeric(np.negative),
         # Logical and bitwise operators are distinct nodes, and each is the
         # operation it is in the language it came from: ROOT's `&&`, `||` and
         # `!` are logical, and NumExpr's `&`, `|`, `~` and `^` are bitwise,
@@ -304,11 +322,13 @@ def _numpy_tables() -> tuple[
         "bitnot": np.invert,
         "bitand": np.bitwise_and,
         "bitor": np.bitwise_or,
-        "add": np.add,
-        "sub": np.subtract,
-        "mul": np.multiply,
-        "div": np.true_divide,
-        "mod": np.remainder,
+        "add": numeric(np.add),
+        "sub": numeric(np.subtract),
+        "mul": numeric(np.multiply),
+        "div": numeric(np.true_divide),
+        "mod": numeric(np.remainder),
+        # power() already promotes a boolean base to floating point, and
+        # NumPy raises anything to a boolean exponent as to 0 or 1.
         "pow": power,
         "lt": np.less,
         "gt": np.greater,
@@ -348,6 +368,15 @@ def _awkward_dtype(array: Any) -> Any:
         form = form.content
     primitive = getattr(form, "primitive", None)
     return None if primitive is None else extras.numpy().dtype(primitive)
+
+
+def _is_boolean(value: Any) -> bool:
+    """Whether `value` is a boolean array or scalar, of either library."""
+    is_awkward = _awkward(value) is not None
+    dtype = _awkward_dtype(value) if is_awkward else getattr(value, "dtype", None)
+    if dtype is None:
+        return isinstance(value, bool)
+    return bool(dtype.kind == "b")
 
 
 def _index(array: Any, *indices: int) -> Any:

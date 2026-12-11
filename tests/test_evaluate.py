@@ -743,6 +743,62 @@ def test_numexpr_engine_reports_other_missing_operations_as_they_are():
         numexpr_engine("~x")
 
 
+# --- Booleans in arithmetic ---
+
+A = np.array([0.0, 2.0, 3.0])
+B = np.array([2.0, 0.0, 3.0])
+
+BOOLEAN_ARITHMETIC = [
+    ("(a > 1) + (b > 1)", [1, 1, 2]),
+    ("(a > 1) + (b > 1) == 2", [False, False, True]),
+    ("(a > 1) - (b > 1)", [-1, 1, 0]),
+    ("(a > 1) * (b > 1)", [0, 0, 1]),
+    ("(a > 1) / 2", [0.0, 0.5, 0.5]),
+    ("(a > 1) % 2", [0, 1, 1]),
+    ("-(a > 1)", [0, -1, -1]),
+    ("+(a > 1)", [0, 1, 1]),
+    ("true + true", 2),
+]
+
+
+@pytest.mark.parametrize(("expression", "expected"), BOOLEAN_ARITHMETIC)
+def test_booleans_count_as_numbers_in_arithmetic(expression, expected):
+    """As in ROOT, where a passed cut is 1."""
+    result = formulate.evaluate(expression, {"a": A, "b": B}, syntax="root")
+    np.testing.assert_array_equal(result, expected)
+    assert result.dtype.kind != "b" or "==" in expression
+
+
+def test_booleans_count_as_numbers_in_awkward_arithmetic():
+    result = numpy_engine("(v > 2) + (v > 1)", {"v": V}, "root")
+    assert result.to_list() == [[0, 1, 2], [], [2, 2]]
+    assert numpy_engine("-(v > 2)", {"v": V}, "root").to_list() == [
+        [0, 0, -1],
+        [],
+        [-1, -1],
+    ]
+
+
+def test_logical_and_comparison_operators_keep_booleans():
+    data = {"a": A, "b": B}
+    for expression in ("(a > 1) && (b > 1)", "!(a > 1)", "(a > 1) == (b > 1)"):
+        assert formulate.evaluate(expression, data, syntax="root").dtype == bool
+    assert formulate.evaluate("(a > 1) & (b > 1)", data).dtype == bool
+    assert formulate.evaluate("(a > 1) ^ (b > 1)", data).dtype == bool
+
+
+def test_numexpr_engine_keeps_numexpr_boolean_arithmetic():
+    """Documented in issues.rst: NumExpr adds booleans as a logical OR and has
+    no subtraction or negation of them."""
+    data = {"a": A, "b": B}
+    result = formulate.evaluate(
+        "(a > 1) + (b > 1)", data, syntax="root", engine="numexpr"
+    )
+    np.testing.assert_array_equal(result, [True, True, True])
+    with pytest.raises(NotImplementedError):
+        formulate.evaluate("(a > 1) - (b > 1)", data, syntax="root", engine="numexpr")
+
+
 # --- Bitwise operators ---
 
 

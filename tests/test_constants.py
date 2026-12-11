@@ -440,6 +440,13 @@ JAGGED_EXPRESSIONS = [
     "n && 2",
     "n ** -1",
     "n / 2",
+    # Booleans count as 0 and 1 in arithmetic
+    "(v > 2) + (v > 1)",
+    "(v > 2) - (v > 4)",
+    "-(v > 2)",
+    "(v > 1) * v",
+    "Sum$((v > 1) + (v > 3))",
+    "(s > 1) + (s > 8) == 1",
 ]
 
 
