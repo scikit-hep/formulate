@@ -89,7 +89,7 @@ Development Workflow
        pytest tests/test_root.py            # one file
        pytest -k tmath_min                  # one test, by name
        pytest --cov=formulate --cov-branch  # with coverage
-       pytest --benchmark-enable            # with the benchmarks timed
+       pytest tests/test_benchmarks.py --benchmark-enable  # timed benchmarks
 
    Note that ``tests/test_constants.py`` evaluates expressions with the real
    engines and skips the ROOT half unless ROOT is importable, which CI only
@@ -97,11 +97,14 @@ Development Workflow
 
    ``tests/test_benchmarks.py`` times reading and converting three shapes of
    expression: a long chain of binary operators, a real-world ROOT cut string,
-   and a function-heavy selection. Timing is off in a normal run — each
-   benchmark still runs once, as an ordinary test — because coverage tracing
-   roughly doubles every figure it reports, and every job that runs the suite in
-   CI measures coverage. Pass ``--benchmark-enable``, and not ``--cov``, when you
-   want the numbers.
+   and a function-heavy selection. Timing is off in a normal run, from
+   ``tests/conftest.py`` — each benchmark still runs once, as an ordinary
+   test — because coverage tracing roughly doubles every figure it reports, and
+   every job that runs the suite in CI measures coverage. Pass
+   ``--benchmark-enable``, and not ``--cov``, when you want the numbers, and
+   name the file: a bare ``pytest --benchmark-enable`` runs the whole suite,
+   Hypothesis tests included, to get them. ``--benchmark-only`` works too, and
+   needs no ``--benchmark-enable``.
 
 4. **Commit Your Changes**
 

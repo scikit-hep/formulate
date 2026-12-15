@@ -53,7 +53,7 @@ numexpr = ["numexpr"]
 # `pip install -e . --group dev`, or `uv sync`.
 [dependency-groups]
 test = [
-    "pytest>=6",
+    "pytest>=7",
     "pytest-benchmark>=5",
     "pytest-cov>=3",
     "hypothesis",
@@ -92,18 +92,15 @@ build.hooks.vcs.version-file = "src/formulate/_version.py"
 
 
 [tool.pytest.ini_options]
-minversion = "6.0"
-# `--benchmark-disable` runs every benchmark in tests/test_benchmarks.py once,
-# as an ordinary test, and times none of them: the numbers are meaningless under
-# coverage, which every CI job turns on, and nobody wants to wait for them in a
-# normal run. Pass `--benchmark-enable` (without `--cov`) to get them.
-addopts = [
-    "-ra",
-    "--showlocals",
-    "--strict-markers",
-    "--strict-config",
-    "--benchmark-disable",
-]
+# 7.0 for `pythonpath`, which `--strict-config` would otherwise reject as an
+# unknown key. The `test` group needs more than this: `pytest-benchmark>=5`
+# requires `pytest>=8.1`.
+minversion = "7.0"
+addopts = ["-ra", "--showlocals", "--strict-markers", "--strict-config"]
+# `tests/` has no `__init__.py` and `test_benchmarks.py` imports the expression
+# generator from `test_performance.py`, which only resolves under the default
+# `prepend` import mode without this.
+pythonpath = ["tests"]
 xfail_strict = true
 filterwarnings = ["error"]
 log_level = "INFO"

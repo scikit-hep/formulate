@@ -11,18 +11,27 @@ in the identifier tables and the per-node serializer lookups rather than in the
 grammar.
 
 Reading and converting are timed apart. The conversion benchmarks start from an
-AST parsed once at import, so what they measure is the serializer and not the
-parse that would otherwise dominate it.
+AST parsed once and cached, so what they measure is the serializer and not the
+parse that would otherwise dominate it. Nothing is built at import: a parser
+regression should fail these benchmarks, not break collection for the file.
 
-Benchmarks are disabled by default, through `--benchmark-disable` in `addopts`,
-which runs each one once as an ordinary test for the cost of the call itself.
-Pass `--benchmark-enable` for the numbers, and leave `--cov` off when you do:
+Benchmarks are disabled by default, from `tests/conftest.py`, which runs each
+one once as an ordinary test for the cost of the call itself. Pass
+`--benchmark-enable` for the numbers, and leave `--cov` off when you do:
 coverage tracing roughly doubles the times and scatters them.
 """
 
 from __future__ import annotations
 
+import functools
+
 import pytest
+
+# `tests/conftest.py` keeps this file out of a suite-wide run when the plugin is
+# missing, but that hook is not consulted for a path named on the command line,
+# so skip on the import too.
+pytest.importorskip("pytest_benchmark")
+
 from test_performance import generate_long_expression
 
 import formulate
@@ -31,13 +40,13 @@ import formulate
 # small enough that the whole file stays quick once enabled. Parsing is linear
 # in the term count here, so a bigger number would buy no more information.
 CHAIN_LENGTH = 1_000
-CHAIN = generate_long_expression(CHAIN_LENGTH)
 
-# The real-world ROOT cut string from issue #8, minus the three clauses that call
-# into the `ROOTex` namespace: those names are not in `identifiers.py`, so the
-# expression as posted raises `Unknown namespace "ROOTex"` before any of it is
-# timed. What is left is the rest of that string, unchanged, and still the
-# messiest input here.
+# The real-world ROOT cut string from issue #8, minus the six clauses that call
+# into the `ROOTex` namespace (`Leading`, `SecondLeading` and `ThirdLeading`,
+# each on both `PT` and `Loki_MIPCHI2DV`): those names are not in
+# `identifiers.py`, so the expression as posted raises
+# `Unknown namespace "ROOTex"` before any of it is timed. What is left is the
+# rest of that string, unchanged, and still the messiest input here.
 SELECTION = (
     "((1 && Ds_h1_PT > 800 && Ds_h1_P > 3000.0 && Ds_h1_Loki_MIPCHI2DV > 10.0 && "
     "Ds_h1_TRACK_CHI2NDOF < 3.0 && Ds_h1_Loki_nVeloHits > 9)||(1 && Ds_h2_PT > 800 && "
@@ -86,33 +95,56 @@ ANALYTIC = (
     "TMath::Tan(theta_star) * TMath::Sin(phi_star) < TMath::Sqrt2()"
 )
 
-# Parsed once, at import, so the conversion benchmarks below time only the
-# serializer.
-ASTS = {
-    "chain": formulate.from_root(CHAIN),
-    "selection": formulate.from_root(SELECTION),
-    "analytic": formulate.from_root(ANALYTIC),
-}
+# Built on first use rather than at import, so that a parser regression fails
+# the benchmarks below instead of erroring during collection and taking the
+# rest of the file with it. Each helper is cached, so the work still happens
+# once per session and outside anything that is timed.
+CORPORA = ("chain", "selection", "analytic")
 
-# The canonical form of the real-world selection, which is what a NumExpr
-# parser actually gets handed in a round trip. Serialization is fully
-# parenthesized, so this is both longer and more deeply nested than the ROOT
-# source it came from.
-SELECTION_AS_NUMEXPR = ASTS["selection"].to_numexpr()
 
-READING = {
-    "root/chain": (formulate.from_root, CHAIN),
-    "root/selection": (formulate.from_root, SELECTION),
-    "root/analytic": (formulate.from_root, ANALYTIC),
-    "numexpr/chain": (formulate.from_numexpr, CHAIN),
-    "numexpr/selection": (formulate.from_numexpr, SELECTION_AS_NUMEXPR),
-}
+@functools.cache
+def sources() -> dict[str, str]:
+    return {
+        "chain": generate_long_expression(CHAIN_LENGTH),
+        "selection": SELECTION,
+        "analytic": ANALYTIC,
+    }
+
+
+@functools.cache
+def asts() -> dict[str, formulate.AST]:
+    return {name: formulate.from_root(source) for name, source in sources().items()}
+
+
+@functools.cache
+def numexpr_sources() -> dict[str, str]:
+    """The canonical NumExpr form of each corpus, which is what a NumExpr parser
+    actually gets handed in a round trip. Serialization is fully parenthesized,
+    so these are longer and more deeply nested than the ROOT sources."""
+    return {name: ast.to_numexpr() for name, ast in asts().items()}
+
+
+READ_CASES = (
+    "root/chain",
+    "root/selection",
+    "root/analytic",
+    "numexpr/chain",
+    "numexpr/selection",
+    "numexpr/analytic",
+)
+
+
+def read_case(case: str) -> tuple[object, str]:
+    language, corpus = case.split("/")
+    if language == "root":
+        return formulate.from_root, sources()[corpus]
+    return formulate.from_numexpr, numexpr_sources()[corpus]
 
 
 @pytest.mark.benchmark(group="read")
-@pytest.mark.parametrize("case", list(READING))
+@pytest.mark.parametrize("case", READ_CASES)
 def test_read(benchmark, case):
-    parse, expression = READING[case]
+    parse, expression = read_case(case)
 
     parsed = benchmark(parse, expression)
 
@@ -124,9 +156,9 @@ def test_read(benchmark, case):
 # machinery that may compare or hash it.
 @pytest.mark.benchmark(group="convert")
 @pytest.mark.parametrize("backend", ["to_root", "to_numexpr", "to_python"])
-@pytest.mark.parametrize("corpus", list(ASTS))
+@pytest.mark.parametrize("corpus", CORPORA)
 def test_convert(benchmark, corpus, backend):
-    convert = getattr(ASTS[corpus], backend)
+    convert = getattr(asts()[corpus], backend)
 
     converted = benchmark(convert)
 
@@ -134,11 +166,11 @@ def test_convert(benchmark, corpus, backend):
 
 
 @pytest.mark.benchmark(group="convert")
-@pytest.mark.parametrize("corpus", list(ASTS))
+@pytest.mark.parametrize("corpus", CORPORA)
 def test_collect_variables(benchmark, corpus):
     """The `variables` family walks the AST too, and is the walk a caller is
     most likely to run on its own rather than as part of a conversion."""
-    ast = ASTS[corpus]
+    ast = asts()[corpus]
 
     variables = benchmark(lambda: ast.variables)
 
@@ -146,9 +178,9 @@ def test_collect_variables(benchmark, corpus):
 
 
 ROUND_TRIPS = {
-    "chain root->numexpr->root": (CHAIN, "to_numexpr", "to_root"),
-    "chain numexpr->root->numexpr": (CHAIN, "to_root", "to_numexpr"),
-    "selection root->numexpr->root": (SELECTION, "to_numexpr", "to_root"),
+    "chain root->numexpr->root": ("chain", "to_numexpr", "to_root"),
+    "chain numexpr->root->numexpr": ("chain", "to_root", "to_numexpr"),
+    "selection root->numexpr->root": ("selection", "to_numexpr", "to_root"),
 }
 
 
@@ -158,7 +190,8 @@ def test_round_trip(benchmark, case):
     """What a caller pays end to end: parse, convert, parse the canonical form
     back, convert again. Dominated by the second parse, since the canonical form
     is fully parenthesized and much longer than the source it came from."""
-    expression, out, back = ROUND_TRIPS[case]
+    corpus, out, back = ROUND_TRIPS[case]
+    expression = sources()[corpus]
     forward, backward = (
         (formulate.from_root, formulate.from_numexpr)
         if out == "to_numexpr"
@@ -168,4 +201,9 @@ def test_round_trip(benchmark, case):
     def round_trip():
         return getattr(backward(getattr(forward(expression), out)()), back)()
 
-    assert benchmark(round_trip)
+    # The expression is only round-tripped faithfully if going out and back
+    # lands on the same canonical form as going straight there. Computed
+    # outside the timed call, so asserting it costs the benchmark nothing.
+    expected = getattr(forward(expression), back)()
+
+    assert benchmark(round_trip) == expected
