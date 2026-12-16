@@ -55,7 +55,8 @@ numexpr = ["numexpr"]
 # `pip install -e . --group dev`, or `uv sync`.
 [dependency-groups]
 test = [
-    "pytest>=6",
+    "pytest>=7",
+    "pytest-benchmark>=5",
     "pytest-cov>=3",
     "hypothesis",
     "numpy",
@@ -95,8 +96,9 @@ build.hooks.vcs.version-file = "src/formulate/_version.py"
 
 
 [tool.pytest.ini_options]
-minversion = "6.0"
+minversion = "7.0"
 addopts = ["-ra", "--showlocals", "--strict-markers", "--strict-config"]
+pythonpath = ["tests"]
 xfail_strict = true
 filterwarnings = ["error"]
 log_level = "INFO"
