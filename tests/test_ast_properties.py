@@ -91,7 +91,7 @@ def test_nodes_cannot_be_compared():
     computer algebra rather than translation. It raises instead of quietly
     giving the misleading one."""
     left = formulate.from_root("a+b")
-    right = formulate.from_root("a+b")
+    right = formulate.from_root("a + b")
     for operation in (
         lambda: left == right,
         lambda: left != right,
@@ -123,7 +123,7 @@ def test_nodes_are_immutable():
 
 def test_a_parsed_tree_can_hold_every_node_type():
     parsed = formulate.from_root("TMath::Max(a[0][1], -b) + !c > pi")
-    assert {type(node).__name__ for node in parsed._walk()} == {
+    assert {type(node).__name__ for node in parsed.walk()} == {
         "Literal",
         "Symbol",
         "UnaryOperator",
@@ -131,6 +131,28 @@ def test_a_parsed_tree_can_hold_every_node_type():
         "Matrix",
         "Call",
     }
+
+
+def test_walk_yields_parents_first_and_left_to_right():
+    parsed = formulate.from_root("sqrt(a + b) * 2")
+    assert [str(node) for node in parsed.walk()] == [
+        "mul(sqrt(add(a, b)), 2)",
+        "sqrt(add(a, b))",
+        "add(a, b)",
+        "a",
+        "b",
+        "2",
+    ]
+
+
+def test_functions_property():
+    parsed = formulate.from_root("TMath::Sqrt(TMath::Abs(x) + sin(y) + abs(z))")
+    assert parsed.functions == OrderedSet(["sqrt", "abs", "sin"])
+    assert formulate.from_root("a + b * TMath::Pi()").functions == OrderedSet()
+    assert formulate.from_root("Length$ + Sum$(x)").functions == OrderedSet(
+        ["length", "sum"]
+    )
+    assert Call("length", ()).functions == OrderedSet(["length"])
 
 
 def test_the_two_parsers_build_the_same_tree_for_shared_syntax():
@@ -142,11 +164,23 @@ def test_the_two_parsers_build_the_same_tree_for_shared_syntax():
 
 
 def test_symbol_is_a_variable_unless_it_names_a_constant():
+    assert Symbol("x").is_constant is False
     assert Symbol("x").variables == OrderedSet(["x"])
     assert Symbol("x").named_constants == OrderedSet()
+    assert Symbol("pi").is_constant is True
     assert Symbol("pi").variables == OrderedSet()
     assert Symbol("pi").named_constants == OrderedSet(["pi"])
     assert Symbol("pi").unnamed_constants == OrderedSet()
+
+
+def test_symbol_is_constant_can_be_overridden():
+    var_pi = Symbol("pi", is_constant=False)
+    assert var_pi.is_constant is False
+    assert var_pi.variables == OrderedSet(["pi"])
+    assert var_pi.named_constants == OrderedSet()
+    assert var_pi.to_root() == "pi"
+    assert var_pi.to_numexpr() == "pi"
+    assert var_pi.to_python() == "pi"
 
 
 def test_literal_is_an_unnamed_constant():
@@ -265,3 +299,62 @@ def test_literals_keep_their_python_repr(value, expected):
     assert node.to_root() == expected
     assert node.to_numexpr() == expected
     assert node.to_python() == expected
+
+
+# --- variables= parameter ---
+
+
+@pytest.mark.parametrize("parse", [formulate.from_root, formulate.from_numexpr])
+@pytest.mark.parametrize("name", ["pi", "tau", "inf", "true", "e", "twopi", "e_num"])
+def test_variables_parameter_treats_known_names_as_variables(parse, name):
+    expr = parse(f"{name} + x", variables={name})
+    assert expr.variables == OrderedSet([name, "x"])
+    assert expr.named_constants == OrderedSet()
+    symbols = [node for node in expr.walk() if isinstance(node, Symbol)]
+    assert all(not sym.is_constant for sym in symbols)
+    assert all(sym.bare_name is None for sym in symbols)
+    assert expr.to_root() == f"({name} + x)"
+    assert expr.to_numexpr() == f"({name} + x)"
+    assert expr.to_python() == f"({name} + x)"
+
+
+def test_variables_parameter_preserves_other_constants_and_explicit_calls():
+    expr = formulate.from_root("TMath::Pi() + pi + tau", variables={"pi"})
+    assert expr.variables == OrderedSet(["pi"])
+    assert expr.named_constants == OrderedSet(["pi", "tau"])
+    assert expr.to_root() == "((TMath::Pi() + pi) + TMath::TwoPi())"
+    assert expr.to_numexpr() == "((3.141592653589793 + pi) + 6.283185307179586)"
+
+
+def test_variables_parameter_accepts_various_iterables():
+    for container in (
+        {"pi", "tau"},
+        frozenset({"pi", "tau"}),
+        {"pi": [1], "tau": [2]},
+        ["pi", "tau"],
+        (name for name in ("pi", "tau")),
+    ):
+        expr = formulate.from_numexpr("pi + tau", variables=container)
+        assert expr.variables == OrderedSet(["pi", "tau"])
+        assert expr.named_constants == OrderedSet()
+
+
+# --- Parse caching ---
+
+
+@pytest.mark.parametrize("parse", [formulate.from_root, formulate.from_numexpr])
+def test_parsing_is_cached_when_variables_is_omitted(parse):
+    first = parse("sqrt(x**2 + y**2)")
+    second = parse("sqrt(x**2 + y**2)")
+    assert first is second
+
+
+@pytest.mark.parametrize("parse", [formulate.from_root, formulate.from_numexpr])
+def test_parsing_skips_cache_when_variables_is_provided(parse):
+    cached = parse("pi + x")
+    with_vars = parse("pi + x", variables=["pi"])
+    with_vars_again = parse("pi + x", variables=["pi"])
+    assert with_vars is not cached
+    assert with_vars is not with_vars_again
+    assert cached.named_constants == OrderedSet(["pi"])
+    assert with_vars.variables == OrderedSet(["pi", "x"])

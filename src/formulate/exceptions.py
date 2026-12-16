@@ -15,7 +15,7 @@ import re
 import lark
 
 
-class ParseError(Exception):
+class ParseError(SyntaxError):
     """Raised when an expression cannot be parsed.
 
     :param message: the human-readable report: where parsing stopped, any
@@ -27,6 +27,18 @@ class ParseError(Exception):
     def __init__(self, message: str, lark_error: lark.LarkError) -> None:
         super().__init__(message)
         self.lark_error = lark_error
+
+
+class UnknownNameError(ValueError):
+    """Raised when an expression names an unknown function, constant, or namespace.
+
+    :param message: the human-readable error message.
+    :param name: the unknown function, constant, or namespace name.
+    """
+
+    def __init__(self, message: str, name: str) -> None:
+        super().__init__(message)
+        self.name = name
 
 
 def _build_parse_error(

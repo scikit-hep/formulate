@@ -216,7 +216,7 @@ def _check_constants(ast: "AST", variables: Any) -> None:
     # Imported here because the AST module imports this one.
     from .AST import Symbol  # noqa: PLC0415
 
-    for node in ast._walk():
+    for node in ast.walk():
         if not isinstance(node, Symbol) or node.bare_name is None:
             continue
         if _has_key(variables, node.bare_name):
@@ -734,7 +734,7 @@ def _evaluate_numpy(ast: "AST", variables: Any) -> Any:
     # came before the unsupported part. The walk is in the order `fold`
     # expands, so the error reported is the one evaluating would have hit.
     unchecked = evaluator(dict.fromkeys(ast.variables))
-    for node in ast._walk():
+    for node in ast.walk():
         node._evaluator(unchecked)
 
     values = {name: _as_array(value) for name, value in _bind(ast, variables).items()}
@@ -774,7 +774,7 @@ def _evaluate_numexpr(ast: "AST", variables: Any) -> Any:
     # computed after the reduction, so it has to be the outermost operation,
     # and every variable is inside it.
     reduction = ast if isinstance(ast, Call) and ast.function in REDUCTIONS else None
-    for node in ast._walk():
+    for node in ast.walk():
         if not isinstance(node, Call):
             continue
         node._check_arity()

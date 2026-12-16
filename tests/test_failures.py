@@ -12,27 +12,51 @@ from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
 import formulate
-from formulate.exceptions import ParseError, _build_parse_error
+from formulate.exceptions import ParseError, UnknownNameError, _build_parse_error
 
 # --- Semantic errors raised by the AST builder after a successful parse ---
 
 
+def test_unknown_name_error_is_exported_and_subclasses_value_error():
+    assert formulate.UnknownNameError is UnknownNameError
+    assert issubclass(UnknownNameError, ValueError)
+
+
 def test_unknown_namespace_raises():
     # Only "tmath" is a recognized namespace; anything else is an error
-    with pytest.raises(ValueError, match="Unknown namespace"):
+    with pytest.raises(UnknownNameError, match="Unknown namespace") as excinfo:
         formulate.from_root("foo::sqrt(a)")
+    assert excinfo.value.name == "foo"
 
 
 def test_too_many_namespace_parts_raises():
     # A::B::C has three namespace segments, which is not supported
-    with pytest.raises(ValueError, match="Unknown function or constant"):
+    with pytest.raises(
+        UnknownNameError, match="Unknown function or constant"
+    ) as excinfo:
         formulate.from_root("A::B::C(a)")
+    assert excinfo.value.name == "A::B::C"
 
 
 def test_unknown_function_name_raises():
     # A syntactically valid call to a function formulate does not know
-    with pytest.raises(ValueError, match="Unknown function or constant"):
+    with pytest.raises(
+        UnknownNameError, match="Unknown function or constant"
+    ) as excinfo:
         formulate.from_root("unknownfunc(a)")
+    assert excinfo.value.name == "unknownfunc"
+
+    with pytest.raises(
+        UnknownNameError, match="Unknown function or constant"
+    ) as excinfo:
+        formulate.from_numexpr("unknownfunc(a)")
+    assert excinfo.value.name == "unknownfunc"
+
+    with pytest.raises(
+        UnknownNameError, match="Unknown function or constant"
+    ) as excinfo:
+        formulate.from_root("TMath::NoSuchFunc(a)")
+    assert excinfo.value.name == "nosuchfunc"
 
 
 def test_constant_called_with_arguments_raises():
@@ -98,8 +122,11 @@ def test_unsupported_syntax_is_rejected(expr):
 def test_parse_error_keeps_the_underlying_lark_error():
     with pytest.raises(ParseError) as excinfo:
         formulate.from_root("a +")
+    assert isinstance(excinfo.value, SyntaxError)
     assert isinstance(excinfo.value.lark_error, lark.LarkError)
     assert excinfo.value.__cause__ is excinfo.value.lark_error
+    assert excinfo.value.msg == str(excinfo.value)
+    assert excinfo.value.args == (str(excinfo.value),)
 
 
 def test_parse_error_points_at_the_offending_location():

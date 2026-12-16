@@ -12,7 +12,7 @@ nothing raises here rather than later.
 import functools
 import math
 from ast import literal_eval
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from keyword import iskeyword
 from typing import Any
 
@@ -20,6 +20,7 @@ import lark
 
 from . import AST
 from ._traversal import fold
+from .exceptions import UnknownNameError
 from .identifiers import (
     BINARY_OPERATORS,
     CONSTANTS,
@@ -58,7 +59,7 @@ def _get_function_name(node: lark.Tree) -> str:
         namespace = pieces[0].lower()
         if namespace not in NAMESPACES:
             msg = f'Unknown namespace "{pieces[0]}"'
-            raise ValueError(msg)
+            raise UnknownNameError(msg, name=pieces[0])
         # Build a namespace-qualified identifier for functions that have both
         # a namespaced scalar form (TMath::Min) and a bare array form (Min$).
         func_lower = pieces[1].lower().removesuffix("$")
@@ -69,7 +70,7 @@ def _get_function_name(node: lark.Tree) -> str:
     else:
         full_name = "::".join(pieces)
         msg = f'Unknown function or constant "{full_name}"'
-        raise ValueError(msg)
+        raise UnknownNameError(msg, name=full_name)
     # Now we normalize the name and make sure it is supported
     name = name.lower().removesuffix("$")  # strip $ from ROOT keywords
     name = FUNCTION_ALIASES.get(name, name)
@@ -77,7 +78,7 @@ def _get_function_name(node: lark.Tree) -> str:
     name = CONSTANTS_ALIASES.get(name, name)
     if name not in FUNCTIONS and name not in CONSTANTS:
         msg = f'Unknown function or constant "{name}"'
-        raise ValueError(msg)
+        raise UnknownNameError(msg, name=name)
     return name
 
 
@@ -86,7 +87,9 @@ def _constant(node: AST.AST) -> Callable[[], AST.AST]:
     return lambda: node
 
 
-def _expand(ptnode: lark.Tree) -> tuple[Sequence[Any], Callable[..., AST.AST]]:
+def _expand(
+    ptnode: lark.Tree, *, variables: Container[str] | None = None
+) -> tuple[Sequence[Any], Callable[..., AST.AST]]:
     """Decompose one parse-tree node for `fold`.
 
     Returns the child parse-tree nodes that still need converting, together
@@ -126,14 +129,18 @@ def _expand(ptnode: lark.Tree) -> tuple[Sequence[Any], Callable[..., AST.AST]]:
 
         case lark.Tree(data="symbol", children=children):
             written = _get_var_name(children[0])
-            var_name = CONSTANTS_ALIASES.get(written, written)
-            if var_name in ("True", "False"):
-                var_name = var_name.lower()  # This makes it not a keyword
-            # Bare ROOT $ functions (e.g. Length$, Sum$) used without parens
-            if var_name.endswith("$"):
-                func_name = var_name.removesuffix("$").lower()
-                if func_name in FUNCTIONS:
-                    return (), _constant(AST.Call(func_name, ()))
+            is_variable = variables is not None and written in variables
+            if is_variable:
+                var_name = written
+            else:
+                var_name = CONSTANTS_ALIASES.get(written, written)
+                if var_name in ("True", "False"):
+                    var_name = var_name.lower()  # This makes it not a keyword
+                # Bare ROOT $ functions (e.g. Length$, Sum$) used without parens
+                if var_name.endswith("$"):
+                    func_name = var_name.removesuffix("$").lower()
+                    if func_name in FUNCTIONS:
+                        return (), _constant(AST.Call(func_name, ()))
             # Only the first part has to start like an identifier: ROOT reads
             # `header_0.30_cc_asy_PT` as one branch name, as written, and an
             # LHCb tuple tool really does make branches named like that.
@@ -147,11 +154,14 @@ def _expand(ptnode: lark.Tree) -> tuple[Sequence[Any], Callable[..., AST.AST]]:
             ):
                 msg = f'The symbol "{var_name}" is not a valid symbol.'
                 raise SyntaxError(msg)
+            is_constant = not is_variable and var_name in CONSTANTS
             # A constant written as a bare name is the one kind that could
             # have been meant as a variable, so evaluation checks that no
             # variable is called the same; see `AST.Symbol.bare_name`.
-            bare_name = written if var_name in CONSTANTS else None
-            return (), _constant(AST.Symbol(var_name, bare_name=bare_name))
+            bare_name = written if is_constant else None
+            return (), _constant(
+                AST.Symbol(var_name, bare_name=bare_name, is_constant=is_constant)
+            )
 
         case lark.Tree(data="literal", children=children):
             value = literal_eval(str(children[0]))
@@ -173,6 +183,13 @@ def _expand(ptnode: lark.Tree) -> tuple[Sequence[Any], Callable[..., AST.AST]]:
             raise TypeError(msg)
 
 
-def toast(ptnode: lark.Tree) -> AST.AST:
+def toast(ptnode: lark.Tree, *, variables: Iterable[str] | None = None) -> AST.AST:
     """Convert a lark parse tree into the backend-neutral AST."""
-    return fold(ptnode, _expand)
+    if variables is None:
+        return fold(ptnode, _expand)
+    known: Container[str] = (
+        variables
+        if isinstance(variables, (set, frozenset, Mapping))
+        else frozenset(variables)
+    )
+    return fold(ptnode, functools.partial(_expand, variables=known))
