@@ -179,6 +179,8 @@ def _parse_numexpr_or_hint_root(exp: str) -> AST.AST:
     try:
         return _parse_numexpr(exp)
     except ParseError as e:
+        if e.lark_error is None:  # pragma: no cover
+            raise
         hint = "pass syntax='root'" if _is_unambiguous_root(exp) else None
         raise exceptions.debug_numexpr(
             exp, e.lark_error, root_hint=hint

@@ -509,7 +509,8 @@ CONSTANTS = {
     "hbarc",
 }
 """Canonical names of every constant formulate knows. A :class:`~formulate.AST.Symbol`
-whose name is in here is a constant; every other symbol is a variable."""
+whose name is in here defaults to a constant (``is_constant=True``), unless overridden
+by ``variables=`` when parsing; every other symbol is a variable."""
 
 CONSTANTS_ALIASES = {
     "π": "pi",

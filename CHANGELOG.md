@@ -19,6 +19,10 @@ This release adds evaluation of expressions, alongside bug fixes and maintenance
 - A dotted name whose later parts start with a digit, such as LHCb's `header_0.30_cc_asy_PT`, now parses in both syntaxes, as it does in ROOT ([#21](https://github.com/scikit-hep/formulate/issues/21)). `to_python()` refuses it, since Python would read the dot as attribute access.
 - When `formulate.evaluate()` reads a string as NumExpr, its default, and it is not valid NumExpr but is valid ROOT, as a cut such as `a && b` is, the `ParseError` suggests passing `syntax='root'`. It does not where ROOT would read the expression differently from how it was likely meant, as with `^`, a power in ROOT and XOR in NumExpr.
 - A new `numpy` extra, `pip install formulate[numpy]`, installs what the default engine needs. `formulate.extras` imports the optional libraries with an error that says how to install them.
+- Added a public AST inspection API: iterative `AST.walk()`, `AST.functions` returning the canonical function names called in an expression, and `Symbol.is_constant`.
+- `ParseError` now subclasses `SyntaxError` (and survives pickling, dropping the unpicklable `lark_error`), and unknown function, constant, or namespace names now raise `UnknownNameError(ValueError)` carrying the offending `.name`.
+- `from_root()` and `from_numexpr()` accept a keyword-only `variables=` iterable so bare names in `variables` parse as variables rather than constants (e.g. a branch named `pi` or `tau`).
+- `from_root()` and `from_numexpr()` cache parsed ASTs with an LRU cache when `variables` is omitted.
 
 ### Bug fixes
 

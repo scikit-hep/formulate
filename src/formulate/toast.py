@@ -12,7 +12,16 @@ nothing raises here rather than later.
 import functools
 import math
 from ast import literal_eval
-from collections.abc import Callable, Container, Iterable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Container,
+    Iterable,
+    Mapping,
+    Sequence,
+)
+from collections.abc import (
+    Set as AbstractSet,
+)
 from keyword import iskeyword
 from typing import Any
 
@@ -129,18 +138,19 @@ def _expand(
 
         case lark.Tree(data="symbol", children=children):
             written = _get_var_name(children[0])
+            # Bare ROOT $ functions (e.g. Length$, Sum$) used without parens
+            if written.endswith("$"):
+                func_name = written.removesuffix("$").lower()
+                if func_name in FUNCTIONS:
+                    return (), _constant(AST.Call(func_name, ()))
+            if written in ("True", "False"):
+                return (), _constant(
+                    AST.Symbol(written.lower(), bare_name=written, is_constant=True)
+                )
             is_variable = variables is not None and written in variables
-            if is_variable:
-                var_name = written
-            else:
-                var_name = CONSTANTS_ALIASES.get(written, written)
-                if var_name in ("True", "False"):
-                    var_name = var_name.lower()  # This makes it not a keyword
-                # Bare ROOT $ functions (e.g. Length$, Sum$) used without parens
-                if var_name.endswith("$"):
-                    func_name = var_name.removesuffix("$").lower()
-                    if func_name in FUNCTIONS:
-                        return (), _constant(AST.Call(func_name, ()))
+            var_name = (
+                written if is_variable else CONSTANTS_ALIASES.get(written, written)
+            )
             # Only the first part has to start like an identifier: ROOT reads
             # `header_0.30_cc_asy_PT` as one branch name, as written, and an
             # LHCb tuple tool really does make branches named like that.
@@ -189,7 +199,7 @@ def toast(ptnode: lark.Tree, *, variables: Iterable[str] | None = None) -> AST.A
         return fold(ptnode, _expand)
     known: Container[str] = (
         variables
-        if isinstance(variables, (set, frozenset, Mapping))
+        if isinstance(variables, (AbstractSet, Mapping))
         else frozenset(variables)
     )
     return fold(ptnode, functools.partial(_expand, variables=known))

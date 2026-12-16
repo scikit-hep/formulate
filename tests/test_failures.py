@@ -237,6 +237,19 @@ def test_build_parse_error_without_unexpected_input():
     assert "at or near" not in str(result)
 
 
+def test_parse_error_survives_pickling():
+    with pytest.raises(ParseError) as excinfo:
+        formulate.from_root("a +")
+    error = excinfo.value
+    assert error.lark_error is not None
+    restored = pickle.loads(pickle.dumps(error))
+    assert type(restored) is ParseError
+    assert isinstance(restored, SyntaxError)
+    assert restored.msg == error.msg
+    assert str(restored) == str(error)
+    assert restored.lark_error is None
+
+
 # --- Fuzzing ---
 
 

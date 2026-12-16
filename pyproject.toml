@@ -226,7 +226,6 @@ classes.exclude-protected = [
     "_format",
     "_serializer",
     "_evaluator",
-    "_walk",
     "_asdict",
     "_fields",
     "_replace",

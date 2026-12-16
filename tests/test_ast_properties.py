@@ -9,7 +9,7 @@ BinaryOperator with an operator no backend supports) and pin the behaviour of
 
 from __future__ import annotations
 
-from collections.abc import Hashable
+from collections.abc import Hashable, Mapping
 
 import pytest
 from ordered_set import OrderedSet
@@ -344,12 +344,68 @@ def test_variables_parameter_accepts_various_iterables():
         {"pi", "tau"},
         frozenset({"pi", "tau"}),
         {"pi": [1], "tau": [2]},
+        {"pi": [1], "tau": [2]}.keys(),
+        OrderedSet(["pi", "tau"]),
         ["pi", "tau"],
         (name for name in ("pi", "tau")),
     ):
         expr = formulate.from_numexpr("pi + tau", variables=container)
         assert expr.variables == OrderedSet(["pi", "tau"])
         assert expr.named_constants == OrderedSet()
+
+
+def test_variables_parameter_ignores_true_false_and_dollar_functions():
+    # True/False are Python keywords and Length$ is a bare ROOT array function,
+    # so having them in `variables` must not turn them into invalid symbols.
+    expr_root = formulate.from_root(
+        "True && !False && Length$ > 0",
+        variables={"True", "False", "Length$"},
+    )
+    assert expr_root.variables == OrderedSet()
+    assert expr_root.named_constants == OrderedSet(["true", "false"])
+    assert expr_root.functions == OrderedSet(["length"])
+
+    expr_numexpr = formulate.from_numexpr(
+        "True & ~False",
+        variables={"True", "False"},
+    )
+    assert expr_numexpr.variables == OrderedSet()
+    assert expr_numexpr.named_constants == OrderedSet(["true", "false"])
+
+
+def test_variables_parameter_empty_keeps_constants_and_skips_cache():
+    cached = formulate.from_numexpr("pi + x")
+    empty = formulate.from_numexpr("pi + x", variables=[])
+    assert empty is not cached
+    assert empty.variables == OrderedSet(["x"])
+    assert empty.named_constants == OrderedSet(["pi"])
+
+
+def test_variables_parameter_mapping_only_checks_membership():
+    class ContainsOnlyMapping(Mapping):
+        def __init__(self, keys: set[str]) -> None:
+            self._keys = keys
+            self.checked: list[str] = []
+
+        def __contains__(self, key: object) -> bool:
+            assert isinstance(key, str)
+            self.checked.append(key)
+            return key in self._keys
+
+        def __getitem__(self, key: str) -> object:
+            raise AssertionError
+
+        def __iter__(self):
+            raise AssertionError
+
+        def __len__(self) -> int:
+            raise AssertionError
+
+    mapping = ContainsOnlyMapping({"pi"})
+    expr = formulate.from_numexpr("pi + x", variables=mapping)
+    assert expr.variables == OrderedSet(["pi", "x"])
+    assert expr.named_constants == OrderedSet()
+    assert mapping.checked == ["pi", "x"]
 
 
 # --- Parse caching ---
