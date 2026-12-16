@@ -15,18 +15,42 @@ import re
 import lark
 
 
-class ParseError(Exception):
+class ParseError(SyntaxError):
     """Raised when an expression cannot be parsed.
 
     :param message: the human-readable report: where parsing stopped, any
         suggestions, and the underlying lark message.
     :param lark_error: the error raised by lark, kept for programmatic access
-        to details such as the line and column.
+        to details such as the line and column, or ``None`` if the exception
+        was unpickled (lark's errors are not picklable).
     """
 
-    def __init__(self, message: str, lark_error: lark.LarkError) -> None:
+    def __init__(self, message: str, lark_error: lark.LarkError | None = None) -> None:
         super().__init__(message)
         self.lark_error = lark_error
+
+    def __reduce__(self) -> tuple[type["ParseError"], tuple[str, None]]:
+        # lark's error objects hold unpicklable parser internals, so drop
+        # lark_error on pickle; the formatted lark message is already in msg.
+        return (type(self), (self.msg, None))
+
+
+class UnknownNameError(ValueError):
+    """Raised when an expression names an unknown function, constant, or namespace.
+
+    :param message: the human-readable error message.
+    :param name: the unknown function, constant, or namespace name.
+    """
+
+    def __init__(self, message: str, name: str) -> None:
+        # Both go into args so the error survives pickling, as it must to
+        # cross from a multiprocessing or dask worker: unpickling calls
+        # cls(*args).
+        super().__init__(message, name)
+        self.name = name
+
+    def __str__(self) -> str:
+        return str(self.args[0])
 
 
 def _build_parse_error(

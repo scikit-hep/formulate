@@ -22,23 +22,32 @@ It can also be computed on arrays directly, with :func:`evaluate`:
 
 The parsed expression also reports what it refers to, through
 :attr:`~formulate.AST.AST.variables`,
-:attr:`~formulate.AST.AST.named_constants` and
-:attr:`~formulate.AST.AST.unnamed_constants`.
+:attr:`~formulate.AST.AST.named_constants`,
+:attr:`~formulate.AST.AST.unnamed_constants` and
+:attr:`~formulate.AST.AST.functions`.
 """
 
 import functools
 import importlib.resources
+from collections.abc import Iterable
 from typing import Any, Literal
 
 import lark
 
 from . import AST, exceptions, toast
 from ._version import __version__
-from .exceptions import ParseError
+from .exceptions import ParseError, UnknownNameError
 
 # Ordered by prominence rather than alphabetically: the two parsing functions
 # are the entry points, and everything else is reached through what they return.
-__all__ = ["from_numexpr", "from_root", "evaluate", "ParseError", "__version__"]  # noqa: RUF022
+__all__ = [  # noqa: RUF022
+    "from_numexpr",
+    "from_root",
+    "evaluate",
+    "ParseError",
+    "UnknownNameError",
+    "__version__",
+]
 
 
 _SYNTAXES = ("numexpr", "root")
@@ -58,21 +67,59 @@ def _get_parser(parser_type: Literal["root", "numexpr"]) -> lark.Lark:
     return lark.Lark(grammar, parser="lalr")
 
 
-def from_root(exp: str) -> AST.AST:
+def _parse_root_uncached(exp: str, variables: Iterable[str] | None = None) -> AST.AST:
+    try:
+        ptree = _get_parser("root").parse(exp)
+    except lark.LarkError as e:
+        new_e = exceptions.debug_root(exp, e)
+        raise new_e from e
+    return toast.toast(ptree, variables=variables)
+
+
+@functools.lru_cache(maxsize=256)
+def _parse_root(exp: str) -> AST.AST:
+    return _parse_root_uncached(exp)
+
+
+def _parse_numexpr_uncached(
+    exp: str, variables: Iterable[str] | None = None
+) -> AST.AST:
+    try:
+        ptree = _get_parser("numexpr").parse(exp)
+    except lark.LarkError as e:
+        new_e = exceptions.debug_numexpr(exp, e)
+        raise new_e from e
+    return toast.toast(ptree, variables=variables)
+
+
+@functools.lru_cache(maxsize=256)
+def _parse_numexpr(exp: str) -> AST.AST:
+    return _parse_numexpr_uncached(exp)
+
+
+def from_root(exp: str, *, variables: Iterable[str] | None = None) -> AST.AST:
     """Parse a ROOT ``TTreeFormula`` expression.
 
     The expression is parsed with C++ precedence, so ``&&`` and ``||`` bind
     looser than a comparison, ``^`` is exponentiation rather than XOR, and
     ``!`` is logical NOT.
 
+    When `variables` is omitted, parsed expressions are cached so repeated
+    calls with the same string return the same immutable :class:`~formulate.AST.AST`.
+
     :param exp: the expression to parse.
+    :param variables: optional collection of known variable names. Any bare
+        name in `exp` that appears in `variables` is parsed as a variable
+        rather than a named constant (for example, a branch named ``pi`` or
+        ``tau``). Explicit constant calls such as ``TMath::Pi()`` are still
+        parsed as constants.
     :returns: the parsed expression, ready to be rendered to any backend.
     :raises ParseError: if `exp` is not valid ROOT syntax. The message points
         at the offending location and suggests fixes for the mistakes people
         make most often, such as writing ``&`` where ROOT wants ``&&``.
     :raises SyntaxError: if `exp` parses but names something that cannot be a
         symbol, or passes arguments to a constant.
-    :raises ValueError: if `exp` uses an unknown function, constant, or
+    :raises UnknownNameError: if `exp` uses an unknown function, constant, or
         namespace.
 
     .. code-block:: pycon
@@ -81,15 +128,12 @@ def from_root(exp: str) -> AST.AST:
         >>> formulate.from_root("TMath::Abs(x) < 2.5").to_numexpr()
         '(abs(x) < 2.5)'
     """
-    try:
-        ptree = _get_parser("root").parse(exp)
-    except lark.LarkError as e:
-        new_e = exceptions.debug_root(exp, e)
-        raise new_e from e
-    return toast.toast(ptree)
+    if variables is None:
+        return _parse_root(exp)
+    return _parse_root_uncached(exp, variables)
 
 
-def from_numexpr(exp: str) -> AST.AST:
+def from_numexpr(exp: str, *, variables: Iterable[str] | None = None) -> AST.AST:
     """Parse a NumExpr expression.
 
     The expression is parsed with Python precedence, so ``&`` and ``|`` bind
@@ -97,7 +141,14 @@ def from_numexpr(exp: str) -> AST.AST:
     comparisons such as ``a < b < c`` are rejected, as NumExpr does not
     support them.
 
+    When `variables` is omitted, parsed expressions are cached so repeated
+    calls with the same string return the same immutable :class:`~formulate.AST.AST`.
+
     :param exp: the expression to parse.
+    :param variables: optional collection of known variable names. Any bare
+        name in `exp` that appears in `variables` is parsed as a variable
+        rather than a named constant (for example, a variable named ``pi`` or
+        ``tau``).
     :returns: the parsed expression, ready to be rendered to any backend.
     :raises ParseError: if `exp` is not valid NumExpr syntax. The message
         points at the offending location and suggests fixes for the mistakes
@@ -105,7 +156,7 @@ def from_numexpr(exp: str) -> AST.AST:
         ``&``.
     :raises SyntaxError: if `exp` parses but names something that cannot be a
         symbol, or passes arguments to a constant.
-    :raises ValueError: if `exp` uses an unknown function or constant.
+    :raises UnknownNameError: if `exp` uses an unknown function or constant.
 
     .. code-block:: pycon
 
@@ -113,12 +164,9 @@ def from_numexpr(exp: str) -> AST.AST:
         >>> formulate.from_numexpr("abs(x) < 2.5").to_root()
         '(TMath::Abs(x) < 2.5)'
     """
-    try:
-        ptree = _get_parser("numexpr").parse(exp)
-    except lark.LarkError as e:
-        new_e = exceptions.debug_numexpr(exp, e)
-        raise new_e from e
-    return toast.toast(ptree)
+    if variables is None:
+        return _parse_numexpr(exp)
+    return _parse_numexpr_uncached(exp, variables)
 
 
 def _parse_numexpr_or_hint_root(exp: str) -> AST.AST:
@@ -129,11 +177,14 @@ def _parse_numexpr_or_hint_root(exp: str) -> AST.AST:
     NumExpr. Trying ROOT costs nothing unless NumExpr has already failed.
     """
     try:
-        ptree = _get_parser("numexpr").parse(exp)
-    except lark.LarkError as e:
+        return _parse_numexpr(exp)
+    except ParseError as e:
+        if e.lark_error is None:  # pragma: no cover
+            raise
         hint = "pass syntax='root'" if _is_unambiguous_root(exp) else None
-        raise exceptions.debug_numexpr(exp, e, root_hint=hint) from e
-    return toast.toast(ptree)
+        raise exceptions.debug_numexpr(
+            exp, e.lark_error, root_hint=hint
+        ) from e.lark_error
 
 
 def _is_unambiguous_root(exp: str) -> bool:
@@ -157,7 +208,7 @@ def _is_unambiguous_root(exp: str) -> bool:
         return False
     try:
         ast = from_root(exp)
-    except (ParseError, SyntaxError, ValueError):
+    except (SyntaxError, ValueError):
         return False
     return not any(
         isinstance(node, AST.BinaryOperator)
@@ -166,7 +217,7 @@ def _is_unambiguous_root(exp: str) -> bool:
             getattr(child, "operator", None) in _COMPARISONS
             for child in (node.left, node.right)
         )
-        for node in ast._walk()
+        for node in ast.walk()
     )
 
 

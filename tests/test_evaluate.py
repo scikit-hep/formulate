@@ -1483,6 +1483,19 @@ def test_the_spelling_of_a_constant_is_recorded_only_for_bare_names():
     assert repr(formulate.from_numexpr("twopi")) == "Symbol(name='tau')"
 
 
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+def test_evaluating_expression_parsed_with_variables_allows_constant_names(engine):
+    data = {"pi": np.array([1.0, 2.0]), "x": np.array([10.0, 20.0])}
+    expr = formulate.from_root("TMath::Pi() + pi + x", variables=data)
+    np.testing.assert_allclose(
+        expr.evaluate(data, engine=engine), np.pi + data["pi"] + data["x"]
+    )
+    expr_ne = formulate.from_numexpr("pi + x", variables=data)
+    np.testing.assert_allclose(
+        expr_ne.evaluate(data, engine=engine), data["pi"] + data["x"]
+    )
+
+
 # --- Object arrays ---
 
 

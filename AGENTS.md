@@ -69,8 +69,8 @@ Pipeline, in order:
    `_serializer(backend)`, which returns the builder that joins its already-serialized
    children, and `_evaluator(evaluator)`, the same for computing it (see 5). Every
    traversal lives on the base class and is iterative: `__str__` and `_to_backend` are
-   both `_traversal.fold` calls, and `_walk` backs `variables` / `named_constants` /
-   `unnamed_constants`. Nothing here recurses, so depth is bounded by memory, not by the
+   both `_traversal.fold` calls, and `walk` backs `variables` / `named_constants` /
+   `unnamed_constants` / `functions`. Nothing here recurses, so depth is bounded by memory, not by the
    stack. **Nodes are deliberately not comparable or hashable**: `__eq__`
    raises and `__hash__` is `None`, because structural equality would call `a + b` and
    `b + a` different expressions while semantic equality is computer algebra, well outside
@@ -89,7 +89,7 @@ Pipeline, in order:
    spelling. A name absent from a backend's table is how "unsupported" is expressed — the
    serializer raises `ValueError` on the `None` lookup.
 5. **`_evaluation.py`** — the engines behind `evaluate`, built on the same nodes. The
-   `"numpy"` engine first calls every node's `_evaluator` over `ast._walk()`, which validates
+   `"numpy"` engine first calls every node's `_evaluator` over `ast.walk()`, which validates
    the whole tree (support, `ARITIES`, index literals) before any array work, then `fold`s
    with the builders, which only apply the operation. Its operator/function tables are built
    lazily in `_numpy_tables` so importing formulate never imports NumPy. Both engines compute
@@ -178,7 +178,7 @@ contains a `!` that is not part of `!=`. New syntax that people commonly get wro
 - `ty` type-checks `src` only; the package ships `py.typed`.
 - Supported Python is 3.11+, and the CI matrix includes Windows and free-threaded 3.14 and 3.15.
   numexpr has no 3.15 or 3.15t wheels yet, so on those jobs `uv` builds it from the sdist.
-- **No recursive tree walks.** `_traversal.fold` and `AST._walk` are the only two, and both
+- **No recursive tree walks.** `_traversal.fold` and `AST.walk` are the only two, and both
   use an explicit stack, so peak frame depth is a small constant whatever the expression
   size. Watch for walks arriving implicitly rather than being written: a dataclass-generated
   `__eq__`/`__hash__` would recurse through child fields, which is one more reason the nodes

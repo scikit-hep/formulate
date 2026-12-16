@@ -30,9 +30,11 @@ should be parsed once and kept:
    print(selection, branches)
 
 If the same expression string comes up repeatedly — one per event loop
-iteration, say — cache the parsed object rather than the string;
-``functools.lru_cache`` over a function that calls
-:func:`~formulate.from_root` is enough.
+iteration, say — :func:`~formulate.from_root` and :func:`~formulate.from_numexpr`
+already cache recent parses automatically when ``variables`` is omitted, so
+repeated calls with the same string return the same immutable
+:class:`~formulate.AST.AST`. When passing ``variables``, parsing skips that
+cache, so keep the parsed object if you evaluate it repeatedly.
 
 The grammars are compiled lazily, once
 ------------------------------------------------

@@ -187,11 +187,14 @@ class AST(metaclass=ABCMeta):
     # honestly not Hashable, as `isinstance(node, Hashable)` reports.
     __hash__ = None
 
-    def _walk(self) -> Iterator["AST"]:
+    def walk(self) -> Iterator["AST"]:
         """Yield every node in the tree, parents first and left to right.
 
-        Leaves therefore come out in the order they appear in the expression,
-        which is the order the `variables` family reports them in.
+        The traversal is iterative, so it handles arbitrarily deep trees
+        without hitting Python's recursion limit. Leaves come out in the
+        order they appear in the expression, which is the order
+        :attr:`variables`, :attr:`named_constants`, :attr:`unnamed_constants`
+        and :attr:`functions` report them in.
         """
         stack: list[AST] = [self]
         while stack:
@@ -319,8 +322,8 @@ class AST(metaclass=ABCMeta):
         """
         return OrderedSet(
             node.name
-            for node in self._walk()
-            if isinstance(node, Symbol) and node.name not in CONSTANTS
+            for node in self.walk()
+            if isinstance(node, Symbol) and not node.is_constant
         )
 
     @property
@@ -338,8 +341,8 @@ class AST(metaclass=ABCMeta):
         """
         return OrderedSet(
             node.name
-            for node in self._walk()
-            if isinstance(node, Symbol) and node.name in CONSTANTS
+            for node in self.walk()
+            if isinstance(node, Symbol) and node.is_constant
         )
 
     @property
@@ -353,7 +356,29 @@ class AST(metaclass=ABCMeta):
             [2, 1.5]
         """
         return OrderedSet(
-            node.value for node in self._walk() if isinstance(node, Literal)
+            node.value for node in self.walk() if isinstance(node, Literal)
+        )
+
+    @property
+    def functions(self) -> OrderedSet[str]:
+        """The functions the expression calls, in order of first appearance.
+
+        Names are canonical rather than as written, so ``TMath::ATan2`` and
+        ``atan2`` both report as ``arctan2``. A function with both a scalar
+        ``TMath::`` form and a per-entry ``$`` form reports the scalar one
+        under an internal name nobody writes, such as ``tmath_min`` for
+        ``TMath::Min`` (``Min$`` is ``min``);
+        :data:`formulate.identifiers.FUNCTION_DISPLAY_NAMES` maps these to
+        how they are written.
+
+        .. code-block:: pycon
+
+            >>> import formulate
+            >>> list(formulate.from_root("TMath::Sqrt(x**2 + TMath::Abs(y))").functions)
+            ['sqrt', 'abs']
+        """
+        return OrderedSet(
+            node.function for node in self.walk() if isinstance(node, Call)
         )
 
 
@@ -384,9 +409,11 @@ class Literal(AST):
 class Symbol(AST):
     """A value referred to by name: a variable, or a named constant.
 
-    Constants are held under their canonical name (``pi``, ``exp1``) and are
-    exactly those names that appear in
-    :data:`formulate.identifiers.CONSTANTS`; every other name is a variable.
+    Constants are held under their canonical name (``pi``, ``exp1``) with
+    ``is_constant=True``; every other symbol is a variable with
+    ``is_constant=False``. A variable may share a name with a constant in
+    :data:`formulate.identifiers.CONSTANTS` when that name was listed in
+    ``variables`` when parsing.
 
     ``bare_name`` is the identifier a constant was written as, if it was
     written as a bare name (``tau`` or ``twopi`` for ``tau``), and None if it
@@ -398,6 +425,29 @@ class Symbol(AST):
 
     name: str
     bare_name: str | None = field(default=None, repr=False, kw_only=True)
+    is_constant: bool = field(default=False, repr=False, kw_only=True)
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        bare_name: str | None = None,
+        is_constant: bool | None = None,
+    ) -> None:
+        object.__setattr__(self, "name", name)
+        object.__setattr__(self, "bare_name", bare_name)
+        object.__setattr__(
+            self,
+            "is_constant",
+            name in CONSTANTS if is_constant is None else is_constant,
+        )
+
+    def __repr__(self) -> str:
+        # A variable that shares a constant's name prints and renders like
+        # the constant, so the repr is the one place to tell them apart.
+        if not self.is_constant and self.name in CONSTANTS:
+            return f"Symbol(name={self.name!r}, is_constant=False)"
+        return f"Symbol(name={self.name!r})"
 
     def _children(self) -> Sequence[AST]:
         return ()
@@ -407,7 +457,7 @@ class Symbol(AST):
 
     def _serializer(self, backend: _Backend) -> Callable[..., str]:
         text = self.name
-        if self.name in CONSTANTS:
+        if self.is_constant:
             const = backend.constants.get(self.name)
             if const is None:
                 msg = f'Constant "{self.name}" is not supported in {backend.name}.'
@@ -436,7 +486,7 @@ class Symbol(AST):
     def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:
         # Every constant has a value in every engine, and every variable was
         # bound before evaluation started, so neither lookup can miss.
-        table = evaluator.constants if self.name in CONSTANTS else evaluator.values
+        table = evaluator.constants if self.is_constant else evaluator.values
         value = table[self.name]
         return lambda: value
 
