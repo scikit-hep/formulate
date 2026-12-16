@@ -4,8 +4,8 @@
 
 :func:`formulate.from_root` and :func:`formulate.from_numexpr` both return an
 :class:`AST`. Its node types (:class:`Literal`, :class:`Symbol`,
-:class:`UnaryOperator`, :class:`BinaryOperator`, :class:`Matrix` and
-:class:`Call`) are frozen dataclasses that hold *canonical* names rather than
+:class:`UnaryOperator`, :class:`BinaryOperator`, :class:`Matrix`,
+:class:`Call` and :class:`ToFloat`) are frozen dataclasses that hold *canonical* names rather than
 any one language's spelling: ``TMath::ATan2`` and ``arctan2`` both parse to
 ``Call(function="arctan2", ...)``. Where two languages spell *different*
 operations alike, the tree keeps them apart: ROOT's logical ``&&`` parses to
@@ -504,7 +504,6 @@ class UnaryOperator(AST):
 
     operator: str
     operand: AST
-    _from_root: bool = field(default=False, repr=False, kw_only=True)
 
     def _children(self) -> Sequence[AST]:
         return (self.operand,)
@@ -523,8 +522,7 @@ class UnaryOperator(AST):
 
     def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:
         # Every engine implements every operator.
-        table = evaluator.root_operators if self._from_root else evaluator.operators
-        return table[self.operator]
+        return evaluator.operators[self.operator]
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -539,7 +537,6 @@ class BinaryOperator(AST):
     operator: str
     left: AST
     right: AST
-    _from_root: bool = field(default=False, repr=False, kw_only=True)
 
     def _children(self) -> Sequence[AST]:
         return (self.left, self.right)
@@ -570,8 +567,44 @@ class BinaryOperator(AST):
                 return lambda outputs, right: (*outputs, right)
             return lambda left, right: (left, right)
         # Every engine implements every operator.
-        table = evaluator.root_operators if self._from_root else evaluator.operators
-        return table[self.operator]
+        return evaluator.operators[self.operator]
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class ToFloat(AST):
+    """A number read as a floating-point one, as ROOT reads every number.
+
+    ``TTreeFormula`` computes in ``double``, so in ROOT ``(a > 1) + (b > 1)``
+    counts, ``u - 1`` of an unsigned ``0`` is ``-1`` and ``n^-1`` of an integer
+    is a fraction. :func:`formulate.from_root` wraps each operand of an
+    arithmetic operator, and each argument of a function, that could be an
+    integer or a boolean -- a variable, ``true`` or ``false``, an index, a
+    comparison, a logical or bitwise operation, or ``Length$`` -- in this node,
+    and evaluation turns integers and booleans into ``float64``. Floats keep
+    their own type, so a ``float32`` branch stays ``float32``, and integer
+    literals are left alone: they take the type of what they are combined
+    with.
+
+    It is shown in ``str()`` as ``tofloat(...)``, so a tree parsed from ROOT
+    and one parsed from NumExpr that would evaluate differently also look
+    different. Every language this renders to already reads the operand as
+    it should, so the ``to_*`` methods render the operand alone.
+    """
+
+    operand: AST
+
+    def _children(self) -> Sequence[AST]:
+        return (self.operand,)
+
+    def _format(self, *parts: str) -> str:
+        return f"tofloat({parts[0]})"
+
+    def _serializer(self, backend: _Backend) -> Callable[..., str]:
+        del backend
+        return lambda operand: operand
+
+    def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:
+        return evaluator.to_float
 
 
 def _is_integer_literal(node: AST) -> typing.TypeGuard[Literal]:

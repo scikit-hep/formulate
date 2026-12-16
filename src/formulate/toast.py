@@ -91,6 +91,51 @@ def _get_function_name(node: lark.Tree) -> str:
     return name
 
 
+# The operators ROOT computes in double, whose operands `_as_float` converts.
+_ARITHMETIC = frozenset({"pos", "neg", "add", "sub", "mul", "div", "mod", "pow"})
+# The operators whose result is a boolean or an integer, which ROOT reads as a
+# number when it is used in arithmetic.
+_NOT_FLOAT = frozenset(
+    {"lt", "gt", "lte", "gte", "eq", "neq", "and", "or", "inv"}
+    | {"bitand", "bitor", "bitnot", "xor"}
+)
+
+
+def _as_float(node: AST.AST) -> AST.AST:
+    """`node`, wrapped in `AST.ToFloat` if it could be an integer or a boolean.
+
+    What ROOT reads as a ``double`` but the data may hold as an integer or a
+    boolean: a variable, ``true`` and ``false``, an index into one, a
+    comparison, a logical or bitwise operation, or ``Length$``. Anything else
+    is already a float, being the result of arithmetic or of a function whose
+    own operands were converted, or is a literal or a float constant, which
+    takes the type of what it is combined with.
+    """
+    match node:
+        case AST.Symbol(is_constant=False) | AST.Matrix():
+            pass
+        case AST.Symbol(name="true" | "false"):
+            pass
+        case AST.UnaryOperator(operator=op) | AST.BinaryOperator(operator=op) if (
+            op in _NOT_FLOAT
+        ):
+            pass
+        case AST.Call(function="length"):
+            pass
+        case _:
+            return node
+    return AST.ToFloat(node)
+
+
+def _root_operator(
+    node: type[AST.UnaryOperator] | type[AST.BinaryOperator], operator: str
+) -> Callable[..., AST.AST]:
+    """Builder for a ROOT operator: arithmetic converts its operands to float."""
+    if operator not in _ARITHMETIC:
+        return functools.partial(node, operator)
+    return lambda *operands: node(operator, *map(_as_float, operands))
+
+
 def _constant(node: AST.AST) -> Callable[[], AST.AST]:
     """Builder for a parse-tree node that needs no children converted."""
     return lambda: node
@@ -113,14 +158,14 @@ def _expand(
         case lark.Tree(data=operator, children=(left, right)) if (
             operator in BINARY_OPERATORS
         ):
-            return (left, right), functools.partial(
-                AST.BinaryOperator, operator, _from_root=root_syntax
-            )
+            if root_syntax:
+                return (left, right), _root_operator(AST.BinaryOperator, operator)
+            return (left, right), functools.partial(AST.BinaryOperator, operator)
 
         case lark.Tree(data=operator, children=operand) if operator in UNARY_OPERATORS:
-            return (operand[0],), functools.partial(
-                AST.UnaryOperator, operator, _from_root=root_syntax
-            )
+            if root_syntax:
+                return (operand[0],), _root_operator(AST.UnaryOperator, operator)
+            return (operand[0],), functools.partial(AST.UnaryOperator, operator)
 
         case lark.Tree(data="matr", children=(array, *indices)):
             children = [array, *(elem.children[0] for elem in indices)]
@@ -141,6 +186,11 @@ def _expand(
 
             arg_list = trailer.children[0]
             arguments = () if arg_list is None else tuple(arg_list.children)
+            # ROOT's functions take doubles, except Length$, which counts.
+            if root_syntax and func_name != "length":
+                return arguments, lambda *args: AST.Call(
+                    func_name, tuple(map(_as_float, args))
+                )
             return arguments, lambda *args: AST.Call(func_name, args)
 
         case lark.Tree(data="symbol", children=children):

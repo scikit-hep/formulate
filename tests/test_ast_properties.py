@@ -130,11 +130,12 @@ def test_a_parsed_tree_can_hold_every_node_type():
         "BinaryOperator",
         "Matrix",
         "Call",
+        "ToFloat",
     }
 
 
 def test_walk_yields_parents_first_and_left_to_right():
-    parsed = formulate.from_root("sqrt(a + b) * 2")
+    parsed = formulate.from_numexpr("sqrt(a + b) * 2")
     assert [str(node) for node in parsed.walk()] == [
         "mul(sqrt(add(a, b)), 2)",
         "sqrt(add(a, b))",
@@ -161,8 +162,15 @@ def test_functions_property():
 
 
 def test_the_two_parsers_build_the_same_tree_for_shared_syntax():
-    assert str(formulate.from_root("a+b")) == str(formulate.from_numexpr("a+b"))
-    assert str(formulate.from_root("a+b")) != str(formulate.from_numexpr("b+a"))
+    """Up to ROOT's conversion of its operands to floats, which renders as
+    nothing in any language."""
+    assert str(formulate.from_numexpr("a>b")) == str(formulate.from_root("a>b"))
+    assert str(formulate.from_numexpr("a>b")) != str(formulate.from_root("b>a"))
+    assert str(formulate.from_root("a+b")) == "add(tofloat(a), tofloat(b))"
+    assert (
+        formulate.from_root("a+b").to_numexpr()
+        == formulate.from_numexpr("a+b").to_numexpr()
+    )
 
 
 # --- Symbol classification ---

@@ -212,7 +212,13 @@ def test_contains_is_a_numexpr_only_function():
     ],
 )
 def test_root_and_numexpr_parsers_build_the_same_tree(expr):
-    assert str(formulate.from_root(expr)) == str(formulate.from_numexpr(expr))
+    """The same tree but for ROOT's conversions of its operands to floats
+    (see test_evaluate.py), which every language renders as the operand alone,
+    so the two render identically everywhere."""
+    root_ast = formulate.from_root(expr)
+    numexpr_ast = formulate.from_numexpr(expr)
+    for render in ("to_root", "to_numexpr", "to_python"):
+        assert getattr(root_ast, render)() == getattr(numexpr_ast, render)()
 
 
 # --- Translation tables ---

@@ -63,8 +63,8 @@ Pipeline, in order:
    Unknown names raise here. `toast` itself is one `_traversal.fold` call; `_expand` is what
    handles a single parse-tree node, returning the children still to convert plus a builder
    that assembles the AST node from them.
-3. **`AST.py`** — six frozen dataclass node types (`Literal`, `Symbol`, `UnaryOperator`,
-   `BinaryOperator`, `Matrix`, `Call`) plus a `_Backend` descriptor. A node type implements
+3. **`AST.py`** — seven frozen dataclass node types (`Literal`, `Symbol`, `UnaryOperator`,
+   `BinaryOperator`, `Matrix`, `Call`, `ToFloat`) plus a `_Backend` descriptor. A node type implements
    exactly four things: `_children()`, `_format(*parts)` for `str()`,
    `_serializer(backend)`, which returns the builder that joins its already-serialized
    children, and `_evaluator(evaluator)`, the same for computing it (see 5). Every
@@ -94,9 +94,12 @@ Pipeline, in order:
    then `fold`s with the builders, which dispatch through Python's `operator` module and
    NumPy ufuncs with native Python/NumPy typing (NEP 50 weak scalar typing, preserving pandas
    `Series`, NumPy `object` arrays, and bare variables untouched). Its tables are built lazily
-   in `_python_tables` so importing formulate never imports NumPy. For ROOT-syntax arithmetic
-   (`UnaryOperator`/`BinaryOperator` with `_from_root=True`), boolean operands are converted
-   to `int` so `(a > 1) + (b > 1)` counts passed cuts. The `"numexpr"` engine renders
+   in `_python_tables` so importing formulate never imports NumPy. ROOT computes in double,
+   so `toast` wraps every operand of a ROOT arithmetic operator, and every function argument
+   but `Length$`'s, that could be an integer or a boolean in a `ToFloat` node; the Python
+   engine converts integers to `float64` and booleans to `float32` there. It is a node, not a
+   flag, so it shows in `str()` and a tree that computes differently looks different; every
+   `to_*` renders it as its operand. The `"numexpr"` engine renders
    `to_numexpr()` and calls NumExpr (or `ak.numexpr.evaluate` for awkward input) with
    NumExpr's own typing. A reduction must be its outermost node: NumExpr computes only the
    argument, and the Python engine's own reduction reduces it, so reductions never differ

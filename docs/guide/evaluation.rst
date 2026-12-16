@@ -108,12 +108,15 @@ tried, so indexing should not be expensive or have side effects.
 ROOT's own rules for a dotted name depend on how the tree was written, and in
 one corner they differ from these; see :ref:`issues-dotted-lookup`.
 
+.. _evaluation-operators:
+
 What the operators mean
 ------------------------
 
 In the default ``"python"`` engine, operators dispatch through Python's
-:mod:`operator` module and NumPy ufuncs, with one syntax-specific rule:
-booleans in ROOT-syntax arithmetic count as integers. Otherwise, an expression
+:mod:`operator` module and NumPy ufuncs, with one syntax-specific rule: ROOT
+syntax reads integers and booleans as floating-point numbers in arithmetic
+and in function arguments, as ``TTreeFormula`` does. Otherwise, an expression
 computes the same thing whichever language it was written in:
 
 * ``&&``, ``||`` and ``!`` (ROOT) are **logical** operations, so ``!5`` is
@@ -130,18 +133,34 @@ computes the same thing whichever language it was written in:
   NumExpr's ``^`` is XOR, so it is not defined for floating-point numbers,
   and a ``TypeError`` suggests ``**``, or ``syntax="root"``, where ``^`` is a
   power.
-* **Booleans in arithmetic** depend on the syntax. In **ROOT syntax**,
-  arithmetic operators (``+``, ``-``, ``*``, ``/``, ``%``, ``**`` and the unary
-  signs) convert boolean operands to integers so they count as 0 and 1, as in
-  ROOT:
+* **Integers and booleans in arithmetic** depend on the syntax. ``TTreeFormula``
+  computes in ``double``, so in **ROOT syntax** every operand of an arithmetic
+  operator (``+``, ``-``, ``*``, ``/``, ``%``, ``**`` and the unary signs) and
+  every argument of a function that could be an integer or a boolean is read
+  as a floating-point number: integers as ``float64`` and booleans as
+  ``float32``, which holds 0 and 1 exactly without widening a ``float32``
+  branch they are combined with. A cut then counts, an unsigned ``u - 1`` can
+  be negative, and a negative power of an integer is a fraction:
 
   .. jupyter-execute::
 
      formulate.evaluate("(px > 2) + (py > 2)", data, syntax="root")
 
+  Floats keep their own type, integer literals take the type of what they are
+  combined with, and ``Length$`` still counts in integers. The conversion is
+  part of the parsed tree, shown as ``tofloat`` by ``str()``, so a tree that
+  computes differently also looks different; every language reads the
+  operand that way already, so the ``to_*`` methods write the operand alone:
+
+  .. jupyter-execute::
+
+     print(formulate.from_root("(px > 2) + py"))
+     print(formulate.from_root("(px > 2) + py").to_numexpr())
+
   In **NumExpr syntax**, native Python/NumPy semantics apply: ``bool + bool``
-  on arrays is logical OR and ``-bool`` raises ``TypeError``. Logical, bitwise
-  and comparison operators keep booleans as they are in both syntaxes.
+  on arrays is logical OR, ``-bool`` raises ``TypeError``, and integers keep
+  their own type. Logical, bitwise and comparison operators keep booleans as
+  they are in both syntaxes.
 * ``**`` dispatches through Python's ``operator.pow`` in the ``"python"``
   engine, following native NumPy rules (so ``x ** 2`` uses NumPy's fast
   ``np.square`` path, integer powers stay integral, and raising an integer
@@ -166,8 +185,8 @@ computes the same thing whichever language it was written in:
 
 These hold for the default ``"python"`` engine. The ``"numexpr"`` engine hands
 the expression to NumExpr, and NumExpr's own rules apply instead, which differ
-for ROOT's logical operators on numbers and for booleans in ROOT-syntax
-arithmetic; see :ref:`issues-engines`.
+for ROOT's logical operators on numbers and for integers and booleans in
+ROOT-syntax arithmetic; see :ref:`issues-engines`.
 
 .. _evaluation-types:
 

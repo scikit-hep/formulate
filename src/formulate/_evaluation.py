@@ -39,8 +39,6 @@ ENGINES = ("python", "numexpr")
 REDUCTIONS = frozenset({"sum", "prod", "min", "max"})
 """Functions that reduce each entry of an array to one value."""
 
-_ARITHMETIC_OPS = frozenset({"pos", "neg", "add", "sub", "mul", "div", "mod", "pow"})
-
 _XOR_HINT = (
     "'^' is XOR in NumExpr syntax, which is only defined for integers and "
     "booleans; use '**' for powers, or pass syntax='root', where '^' is a power."
@@ -59,10 +57,10 @@ class _Evaluator:
 
     name: str
     operators: Mapping[str, Callable[..., Any]]
-    root_operators: Mapping[str, Callable[..., Any]]
     functions: Mapping[str, Callable[..., Any]]
     constants: Mapping[str, Any]
     index: Callable[..., Any]
+    to_float: Callable[[Any], Any]
     values: Mapping[str, Any]
 
 
@@ -216,8 +214,7 @@ def _check_dtypes(values: Mapping[str, Any]) -> None:
     arrays.
     """
     for name, value in values.items():
-        dtype = getattr(value, "dtype", None)
-        if getattr(dtype, "kind", None) == "O":
+        if _is_object_array(value):
             msg = (
                 f"{name!r} is a NumPy array of Python objects, which is how "
                 f"uproot returns a jagged branch with library='np'. Its entries "
@@ -225,6 +222,30 @@ def _check_dtypes(values: Mapping[str, Any]) -> None:
                 f"read it with library='ak', or convert it with ak.Array."
             )
             raise TypeError(msg)
+
+
+def _is_object_array(value: Any) -> bool:
+    """Whether `value` holds Python objects, as a jagged ``library="np"`` does."""
+    return bool(getattr(getattr(value, "dtype", None), "kind", None) == "O")
+
+
+def _refuse_object_array(array: Any, what: str) -> None:
+    """Refuse to compute `what` within each entry of an array of objects.
+
+    Each element of such an array is a whole entry, but NumPy sees one value
+    per element, so a reduction would combine the entries instead of each
+    entry's values, and an index would pick an entry instead of a value
+    within each. The elementwise operators are right on it, and still work.
+    """
+    if _is_object_array(array):
+        msg = (
+            f"Cannot compute {what} within each entry of a NumPy array of "
+            f"Python objects, which is how uproot returns a jagged branch with "
+            f"library='np': NumPy would treat each entry as a single value. "
+            f"Use an awkward array instead: read it with library='ak', or "
+            f"convert it with ak.Array."
+        )
+        raise TypeError(msg)
 
 
 def _awkward(array: Any) -> ModuleType | None:
@@ -247,17 +268,22 @@ def _awkward(array: Any) -> ModuleType | None:
 def _python_tables() -> tuple[
     dict[str, Callable[..., Any]],
     dict[str, Callable[..., Any]],
-    dict[str, Callable[..., Any]],
     dict[str, Any],
 ]:
-    """The operator, ROOT-operator, function and constant tables of the Python engine."""
+    """The operator, function and constant tables of the Python engine."""
     np = extras.numpy()
 
-    def per_entry(array: Any) -> Any:
+    def per_entry(array: Any, what: str) -> Any:
         # ROOT reduces everything in an entry, so `Sum$` of a vector<vector>
         # or of a fixed-size `x[2][3]` branch totals all of its values. Every
         # axis after the first is flattened into one, and the reduction is
         # along that. A 1-D array is left alone, and reduced as a whole.
+        # A pandas Series is reduced as the NumPy array of its values: its
+        # own reductions take over NumPy's and have no axis -1, and a
+        # reduction keeps no index anyway.
+        if hasattr(array, "iloc"):
+            array = array.to_numpy()
+        _refuse_object_array(array, what)
         if (ak := _awkward(array)) is not None:
             while array.ndim > 2:
                 array = ak.flatten(array, axis=2)
@@ -280,7 +306,7 @@ def _python_tables() -> tuple[
         fills_empty = name in {"min", "max"}
 
         def apply(array: Any) -> Any:
-            array = per_entry(array)
+            array = per_entry(array, name)
             if (ak := _awkward(array)) is not None:
                 if not fills_empty:
                     return getattr(ak, name)(array, axis=-1)
@@ -314,7 +340,7 @@ def _python_tables() -> tuple[
         return apply
 
     def length(array: Any) -> Any:
-        array = per_entry(array)
+        array = per_entry(array, "length")
         if (ak := _awkward(array)) is not None:
             return ak.num(array, axis=-1)
         shape = np.shape(array)
@@ -365,10 +391,6 @@ def _python_tables() -> tuple[
         "eq": operator.eq,
         "neq": operator.ne,
     }
-    root_operators: dict[str, Callable[..., Any]] = {
-        name: _root_arithmetic(op) if name in _ARITHMETIC_OPS else op
-        for name, op in operators.items()
-    }
     functions: dict[str, Callable[..., Any]] = {
         name: getattr(np, numpy_name) for name, numpy_name in PYTHON_FUNCTIONS.items()
     }
@@ -384,45 +406,38 @@ def _python_tables() -> tuple[
         "neginf": -math.inf,
         "nan": math.nan,
     }
-    return operators, root_operators, functions, constants
+    return operators, functions, constants
 
 
-def _is_bool(value: Any) -> bool:
-    """Whether `value` is a boolean scalar or array."""
-    if _awkward(value) is not None:
-        dtype = _awkward_dtype(value)
-        return dtype is not None and bool(dtype.kind == "b")
-    dtype = getattr(value, "dtype", None)
-    if dtype is not None:
-        return bool(dtype.kind == "b")
-    return isinstance(value, bool)
+def _to_float(value: Any) -> Any:
+    """`value` with integers and booleans as floats, as ROOT reads them.
 
-
-def _bool_to_int(value: Any) -> Any:
-    """Convert a boolean array or scalar to integers, keeping container type."""
-    if (ak := _awkward(value)) is not None:
-        return ak.values_astype(value, int, including_unknown=True)
-    if hasattr(value, "astype"):
-        return value.astype(int)
-    return int(value)
-
-
-def _root_arithmetic(operation: Callable[..., Any]) -> Callable[..., Any]:
-    """Wrap an arithmetic operator so ROOT-syntax boolean operands count as 0/1.
-
-    NumPy, awkward and pandas define ``bool + bool`` as logical OR and refuse
-    ``-bool`` and ``bool - bool``. In ROOT ``TTreeFormula``, booleans are
-    numeric (0 and 1), so ``(a > 1) + (b > 1)`` counts passed cuts. When a
-    boolean is combined with a numeric operand, NumPy already treats it as
-    0 or 1 without widening the other operand's dtype.
+    See `AST.ToFloat`. Integers become ``float64``, which holds every
+    ``int32`` and ``uint32`` exactly. Booleans become ``float32``, which holds
+    0 and 1 exactly and, unlike ``float64``, does not widen the ``float32``
+    branch a cut is so often multiplied with. Floats, and anything without a
+    numeric type, such as an awkward record or a NumPy array of objects, are
+    returned as they are. The container is kept: an awkward array stays one,
+    and a pandas Series keeps its index.
     """
+    np = extras.numpy()
+    if (ak := _awkward(value)) is not None:
+        kind = getattr(_awkward_dtype(value), "kind", None)
+        if kind is None or kind not in "biu":
+            return value
+        return ak.values_astype(value, _FLOAT_FOR[kind], including_unknown=True)
+    kind = getattr(getattr(value, "dtype", None), "kind", None)
+    if kind is not None:
+        return value.astype(_FLOAT_FOR[kind]) if kind in "biu" else value
+    if isinstance(value, bool):
+        return np.float32(value)
+    if isinstance(value, int):
+        return np.float64(value)
+    return value
 
-    def apply(*operands: Any) -> Any:
-        if all(_is_bool(operand) for operand in operands):
-            return operation(*(_bool_to_int(operand) for operand in operands))
-        return operation(*operands)
 
-    return apply
+# The float `_to_float` makes of each kind of NumPy number it converts.
+_FLOAT_FOR = {"b": "float32", "i": "float64", "u": "float64"}
 
 
 def _choose(ak: ModuleType, condition: Any, value: Any, otherwise: Any) -> Any:
@@ -464,6 +479,8 @@ def _index(node: "Matrix", array: Any, *indices: int) -> Any:
     IndexError if the position is past the end. `node` is the indexing, for
     the error raised when `array` has no axis left to index.
     """
+    if _is_object_array(array):
+        _refuse_object_array(array, node.to_root())
     ak = _awkward(array)
     # The first axis is the entries, so every index needs one more. Without
     # this, NumPy reports too many indices for one more than were written, and
@@ -503,16 +520,16 @@ def _as_array(value: Any) -> Any:
 
 
 def _evaluate_python(ast: "AST", variables: Any) -> Any:
-    operators, root_operators, functions, constants = _python_tables()
+    operators, functions, constants = _python_tables()
 
     def evaluator(values: Mapping[str, Any]) -> _Evaluator:
         return _Evaluator(
             name="the Python engine",
             operators=operators,
-            root_operators=root_operators,
             functions=functions,
             constants=constants,
             index=_index,
+            to_float=_to_float,
             values=values,
         )
 
@@ -524,7 +541,19 @@ def _evaluate_python(ast: "AST", variables: Any) -> Any:
     for node in ast.walk():
         node._evaluator(unchecked)
 
+    # A list or tuple is data, but Python's operators would concatenate or
+    # repeat it rather than compute on its elements. Only a bare variable,
+    # which nothing is computed on, is returned exactly as it was given.
+    # Imported here because the AST module imports this one.
+    from .AST import Symbol  # noqa: PLC0415
+
     values = _bind(ast, variables)
+    if not isinstance(ast, Symbol):
+        np = extras.numpy()
+        values = {
+            name: np.asarray(value) if isinstance(value, (list, tuple)) else value
+            for name, value in values.items()
+        }
     _check_constants(ast, variables)
     ready = evaluator(values)
     return fold(ast, lambda node: (node._children(), node._evaluator(ready)))
@@ -606,7 +635,7 @@ def _evaluate_numexpr(ast: "AST", variables: Any) -> Any:
         result = _canonical_dtypes(result)
     if reduction is None:
         return result
-    _, _, functions, _ = _python_tables()
+    _, functions, _ = _python_tables()
     with extras.numpy().errstate(divide="ignore", invalid="ignore"):
         return _as_array(functions[reduction.function](result))
 

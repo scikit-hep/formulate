@@ -657,13 +657,15 @@ def unsigned_tree():
     return tree
 
 
+@pytest.mark.parametrize("engine", ["python", "numexpr"])
 @pytest.mark.parametrize("expr", ["u - 1", "u - 5", "-u", "u * 2", "u / 2"])
-def test_evaluated_unsigned_branch_matches_root(expr, unsigned_tree):
-    """The NumExpr engine widens uint32 to int64, matching ROOT's signed
-    floating-point arithmetic; the Python engine keeps native uint32."""
+def test_evaluated_unsigned_branch_matches_root(expr, engine, unsigned_tree):
+    """ROOT computes in double, so an unsigned branch can go negative. The
+    Python engine reads it as float64 in ROOT syntax, and the NumExpr engine
+    widens uint32 to int64."""
     data = {"u": np.array(UNSIGNED_VALUES, dtype=np.uint32)}
     expected = [value for (value,) in ttree_instances(unsigned_tree, expr)]
-    got = formulate.evaluate(expr, data, syntax="root", engine="numexpr")
+    got = formulate.evaluate(expr, data, syntax="root", engine=engine)
     assert got.tolist() == expected
 
 

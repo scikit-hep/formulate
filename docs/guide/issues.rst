@@ -175,7 +175,8 @@ engine, which has no such limit, is the way out.
 
 **They can compute different results.** The ``"python"`` engine dispatches
 through Python's :mod:`operator` module and NumPy ufuncs, with one ROOT-syntax
-rule for booleans in arithmetic. The ``"numexpr"`` engine leaves the expression
+rule: integers and booleans are read as floating-point numbers in arithmetic
+and function arguments. The ``"numexpr"`` engine leaves the expression
 to NumExpr, which has its own rules. The bitwise operators of NumExpr syntax
 agree, since both run bitwise operations: ``&``, ``|``, ``^`` and ``~`` are
 bitwise on integers and logical on booleans, and ``(flags & 4) != 0`` tests a
@@ -201,16 +202,20 @@ bit in either. The engines differ in the following places:
      except NotImplementedError as error:
          print("NotImplementedError:", error)
 
-* **Booleans in arithmetic (ROOT syntax vs NumExpr syntax).** In the
-  ``"python"`` engine, arithmetic operators (``+``, ``-``, ``*``, ``/``, ``%``,
-  ``**``, unary ``+``/``-``) on boolean operands in **ROOT syntax** convert
-  booleans to integers so ``(a > 1) + (b > 1)`` counts passed cuts (``0``,
-  ``1``, ``2``) and ``-bool`` gives ``-1``/``0``, matching ROOT's
-  ``TTreeFormula``. In **NumExpr syntax**, the ``"python"`` engine follows
-  native NumPy semantics: ``bool + bool`` is logical OR and ``bool - bool`` /
-  ``-bool`` raise ``TypeError``. The ``"numexpr"`` engine always uses NumExpr's
-  own rules (``bool + bool`` is logical OR and subtraction/negation raise
-  ``NotImplementedError``). Multiplying a boolean by a number works in both.
+* **Integers and booleans in arithmetic (ROOT syntax vs NumExpr syntax).** In
+  **ROOT syntax**, the ``"python"`` engine reads integer and boolean operands
+  of arithmetic, and integer and boolean function arguments, as
+  floating-point numbers, as ``TTreeFormula`` does (see
+  :ref:`what the operators mean <evaluation-operators>`): ``(a > 1) + (b > 1)``
+  counts passed cuts (``0``, ``1``, ``2``), ``-bool`` gives ``-1``/``0``,
+  ``u - 1`` of an unsigned ``0`` is ``-1`` and ``n ** -1`` of an integer is a
+  fraction. In **NumExpr syntax**, the ``"python"`` engine follows native
+  NumPy semantics: ``bool + bool`` is logical OR, ``bool - bool`` and ``-bool``
+  raise ``TypeError``, and integers keep their own type. The ``"numexpr"``
+  engine always uses NumExpr's own rules (``bool + bool`` is logical OR,
+  subtraction and negation of booleans raise ``NotImplementedError``, and
+  narrow and unsigned integers are widened as below). Multiplying a boolean by
+  a number works in both.
 * **Division-by-zero warnings.** The ``"python"`` engine does not suppress
   NumPy's ``RuntimeWarning`` on division by zero or invalid operations; the
   ``"numexpr"`` engine computes ``inf`` and ``nan`` silently.
@@ -231,9 +236,10 @@ NumExpr's fixed type set (``bool``, ``int32``, ``int64``, ``float32``,
   ``pt * 0.5`` and ``pt * pi`` stay ``float32`` for a ``float32`` ``pt``. In
   ``engine="numexpr"``, float literals and constants are ``float64``, so
   ``pt * 0.5`` widens to ``float64``, doubling memory usage.
-* **Narrow and unsigned integers.** In ``engine="python"``, ``int8``, ``int16``,
-  ``uint8``, ``uint16``, ``uint32``, and ``uint64`` keep their native NumPy
-  dtypes (so ``uint32 - 1`` wraps around and ``int8`` can overflow). In
+* **Narrow and unsigned integers.** In ``engine="python"`` with NumExpr
+  syntax, ``int8``, ``int16``, ``uint8``, ``uint16``, ``uint32``, and
+  ``uint64`` keep their native NumPy dtypes (so ``uint32 - 1`` wraps around
+  and ``int8`` can overflow); ROOT syntax computes them as ``float64``. In
   ``engine="numexpr"``, narrow integers are widened to ``int32`` and
   ``uint32``/``uint64`` to ``int64``, ``float16`` to ``float32``, and
   ``complex64`` to ``complex128``.
@@ -260,8 +266,11 @@ NumExpr's fixed type set (``bool``, ``int32``, ``int64``, ``float32``,
   (``<``, ``>``, ``<=``, ``>=``) works lexicographically in ``engine="python"``
   and raises ``NotImplementedError`` in ``engine="numexpr"``.
 * **Containers.** ``engine="python"`` returns a bare variable untouched,
-  preserves pandas ``Series`` (including their index), accepts NumPy object
-  arrays, and allows callable values in ``variables``. ``engine="numexpr"``
+  preserves pandas ``Series`` (including their index), computes on the
+  elements of a list or tuple rather than concatenating it, accepts NumPy
+  object arrays in elementwise operations (but refuses them in reductions,
+  ``Length$`` and indexing, which NumPy would apply across the entries rather
+  than within each), and allows callable values in ``variables``. ``engine="numexpr"``
   converts non-awkward containers to NumPy arrays and refuses object arrays.
 
 .. _issues-fixed-size:

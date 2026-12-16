@@ -63,25 +63,24 @@ def numexpr_engine(expression, variables=DATA, syntax="numexpr"):
 
 def test_every_operator_has_an_implementation():
     """`multi_out` is the exception: it builds a tuple and is not looked up."""
-    operators, root_operators, _, _ = _evaluation._python_tables()
+    operators, _, _ = _evaluation._python_tables()
     expected = (UNARY_OPERATORS | BINARY_OPERATORS) - {"multi_out"}
     assert set(operators) == expected
-    assert set(root_operators) == expected
 
 
 def test_every_constant_has_a_value():
-    _, _, _, constants = _evaluation._python_tables()
+    _, _, constants = _evaluation._python_tables()
     assert set(constants) == CONSTANTS
 
 
 def test_function_table_only_uses_canonical_names():
-    _, _, functions, _ = _evaluation._python_tables()
+    _, functions, _ = _evaluation._python_tables()
     assert set(functions) <= FUNCTIONS
 
 
 @pytest.mark.parametrize("name", sorted(CONSTANTS))
 def test_constants_evaluate_to_their_value(name):
-    _, _, _, constants = _evaluation._python_tables()
+    _, _, constants = _evaluation._python_tables()
     result = formulate.evaluate(name)
     expected = constants[name]
     if isinstance(expected, float) and math.isnan(expected):
@@ -618,6 +617,66 @@ def test_python_engine_preserves_custom_array_containers():
     reduced = python_engine("sum(x)", data)
     assert isinstance(reduced, Wrapped)
     np.testing.assert_array_equal(reduced.values, X.sum())
+
+
+def test_python_engine_computes_on_the_elements_of_lists():
+    """Python's own operators would concatenate or repeat a list."""
+    assert python_engine("a + a", {"a": [1, 2]}).tolist() == [2, 4]
+    assert python_engine("a * 2", {"a": (1, 2)}).tolist() == [2, 4]
+    assert python_engine("a == b", {"a": [1, 2], "b": [1, 3]}).tolist() == [
+        True,
+        False,
+    ]
+
+
+class SeriesLike(Wrapped):
+    """Stands in for a pandas Series where pandas is not installed: indexed
+    by label (`iloc`), with reductions of its own that NumPy's defer to and
+    that, like pandas', have no axis -1."""
+
+    iloc = None
+
+    def to_numpy(self):
+        return self.values
+
+    def sum(self, axis=None, **kwargs):
+        if axis == -1:
+            msg = "No axis named -1 for object type Series"
+            raise ValueError(msg)
+        return self.values.sum(axis=axis, **kwargs)
+
+
+def test_python_engine_reduces_series_as_their_values():
+    series = SeriesLike([1.0, 2.0])
+    assert python_engine("sum(s)", {"s": series}) == 3.0
+    assert python_engine("max(s)", {"s": series}) == 2.0
+
+
+def test_python_engine_reduces_pandas_series():
+    pd = pytest.importorskip("pandas")
+    series = pd.Series([1.0, 2.0], index=[5, 6])
+    assert python_engine("sum(s)", {"s": series}) == 3.0
+    assert python_engine("max(s)", {"s": series}) == 2.0
+    assert python_engine("Length$(s)", {"s": series}, "root") == 2
+
+
+@pytest.mark.parametrize(
+    "expression", ["Sum$(x)", "Max$(x)", "Length$(x)", "x[0]", "Sum$(x + 1)"]
+)
+def test_python_engine_refuses_per_entry_work_on_object_arrays(expression):
+    """A jagged branch read with uproot's library='np' is an array of arrays,
+    which NumPy would reduce or index across the entries, silently."""
+    jagged = np.empty(2, dtype=object)
+    jagged[:] = [np.array([1.0, 2.0]), np.array([3.0])]
+    with pytest.raises(TypeError, match="library='ak'"):
+        python_engine(expression, {"x": jagged}, "root")
+
+
+def test_python_engine_computes_elementwise_on_object_arrays():
+    jagged = np.empty(2, dtype=object)
+    jagged[:] = [np.array([1.0, 2.0]), np.array([3.0])]
+    result = python_engine("x * 2", {"x": jagged}, "root")
+    assert [entry.tolist() for entry in result] == [[2.0, 4.0], [6.0]]
 
 
 def test_python_engine_preserves_pandas_series_and_index():
@@ -1158,8 +1217,8 @@ def test_unsupported_function_names_the_engine():
 def test_unsupported_construct_is_found_before_any_computation(monkeypatch):
     """The whole tree is checked first, so nothing is computed for nothing."""
     calls = []
-    _, root_operators, _, _ = _evaluation._python_tables()
-    monkeypatch.setitem(root_operators, "add", lambda *args: calls.append(args))
+    operators, _, _ = _evaluation._python_tables()
+    monkeypatch.setitem(operators, "add", lambda *args: calls.append(args))
     with pytest.raises(ValueError, match="not supported"):
         python_engine("(x + y) * TMath::Erf(x)", syntax="root")
     assert calls == []
@@ -1297,7 +1356,7 @@ def test_extras_return_the_module(package):
 
 def test_numexpr_function_table_is_covered_by_the_python_engine():
     """What the NumExpr engine can run, the Python engine can too, but `contains`."""
-    _, _, functions, _ = _evaluation._python_tables()
+    _, functions, _ = _evaluation._python_tables()
     assert set(NUMEXPR_FUNCTIONS) - set(functions) == {"contains"}
 
 
@@ -1349,7 +1408,7 @@ def test_overflow_still_follows_numpy_settings():
 
 
 def python_engine_functions():
-    _, _, functions, _ = _evaluation._python_tables()
+    _, functions, _ = _evaluation._python_tables()
     return set(functions)
 
 
@@ -1420,7 +1479,7 @@ def test_arity_errors_use_the_spelling_the_user_wrote():
 
 def test_arity_is_checked_before_any_computation(monkeypatch):
     calls = []
-    operators, _, _, _ = _evaluation._python_tables()
+    operators, _, _ = _evaluation._python_tables()
     monkeypatch.setitem(operators, "add", lambda *args: calls.append(args))
     with pytest.raises(ValueError, match="takes 1 argument"):
         python_engine("(x + y) * sum(x, y)")
@@ -1574,7 +1633,7 @@ def test_numexpr_engine_reports_other_missing_operations_as_they_are():
         numexpr_engine("~x")
 
 
-# --- Booleans in arithmetic (D1) ---
+# --- ROOT syntax computes as TTreeFormula does: in floating point ---
 
 A = np.array([0.0, 2.0, 3.0])
 B = np.array([2.0, 0.0, 3.0])
@@ -1597,14 +1656,92 @@ ROOT_BOOLEAN_ARITHMETIC = [
 
 @pytest.mark.parametrize(("expression", "expected"), ROOT_BOOLEAN_ARITHMETIC)
 def test_root_syntax_booleans_count_as_numbers_in_arithmetic(expression, expected):
-    """In ROOT syntax, booleans convert to integers in arithmetic so
-    `(a > 1) + (b > 1)` counts passed cuts."""
+    """In ROOT syntax, booleans are numbers in arithmetic, as in TTreeFormula,
+    so `(a > 1) + (b > 1)` counts passed cuts. They become float32, which holds
+    0 and 1 exactly."""
     result = formulate.evaluate(expression, {"a": A, "b": B}, syntax="root")
     np.testing.assert_array_equal(result, expected)
-    if isinstance(result, np.ndarray):
-        assert result.dtype.kind != "b" or "==" in expression
+    if "==" in expression:
+        assert result.dtype == bool
     else:
-        assert type(result) is int
+        assert np.asarray(result).dtype == np.float32
+
+
+@pytest.mark.parametrize(
+    ("expression", "data", "expected", "dtype"),
+    [
+        # An unsigned 0 minus 1 is -1 in ROOT, not 4294967295.
+        ("u - 1", {"u": np.array([0, 5], dtype=np.uint32)}, [-1, 4], np.float64),
+        ("-u", {"u": np.array([0, 5], dtype=np.uint32)}, [0, -5], np.float64),
+        # A negative power of an integer is a fraction, not an error.
+        ("n^-1", {"n": np.array([1, 2])}, [1.0, 0.5], np.float64),
+        ("pow(n, -1)", {"n": np.array([1, 2])}, [1.0, 0.5], np.float64),
+        # A function takes a double: no int8 wraparound in abs.
+        ("abs(a)", {"a": np.array([-128], dtype=np.int8)}, [128], np.float64),
+        ("Sum$(v)", {"v": np.array([[1, 2], [3, 4]])}, [3, 7], np.float64),
+        # An index into an integer array is read as a double too.
+        ("v[0] - 2", {"v": np.array([[1, 2]], dtype=np.uint8)}, [-1], np.float64),
+        # A float keeps its own type, as do integer literals next to it.
+        ("f * 2", {"f": np.array([1.5], dtype=np.float32)}, [3.0], np.float32),
+        # A plain Python integer is read the same way.
+        ("n^-1", {"n": 2}, 0.5, np.float64),
+    ],
+)
+def test_root_syntax_computes_integers_as_floats(expression, data, expected, dtype):
+    result = formulate.evaluate(expression, data, syntax="root")
+    np.testing.assert_array_equal(result, expected)
+    assert np.asarray(result).dtype == dtype
+
+
+def test_root_syntax_length_still_counts_in_integers():
+    result = formulate.evaluate("Length$(v)", {"v": V}, syntax="root")
+    assert result.to_list() == [3, 0, 2]
+    assert str(result.type.content) == "int64"
+
+
+def test_root_syntax_leaves_values_with_no_number_type_alone():
+    """Only integers and booleans convert: an awkward float or record, an
+    object array, and anything with no dtype pass through as they are."""
+    to_float = _evaluation._to_float
+    for value in (V, ak.Array([{"x": 1}]), np.array([1.5]), 1.5, Wrapped(X)):
+        assert to_float(value) is value
+    objects = np.empty(1, dtype=object)
+    assert to_float(objects) is objects
+    converted = to_float(ak.Array([[1, 2], []]))
+    assert converted.to_list() == [[1.0, 2.0], []]
+    assert str(converted.type.content.content) == "float64"
+
+
+def test_root_syntax_conversion_is_part_of_the_tree():
+    """The conversion is a node of its own, shown by str(), so a tree read
+    from ROOT and one read from NumExpr that compute differently also look
+    different. Every rendering already reads the operand as it should, so
+    the to_* methods are unchanged."""
+    root_ast = formulate.from_root("(a > 1) + b")
+    numexpr_ast = formulate.from_numexpr("(a > 1) + b")
+    assert str(root_ast) == "add(tofloat(gt(a, 1)), tofloat(b))"
+    assert str(numexpr_ast) == "add(gt(a, 1), b)"
+    for render in ("to_root", "to_numexpr", "to_python"):
+        assert getattr(root_ast, render)() == getattr(numexpr_ast, render)()
+    # A ROOT tree written out as NumExpr reads back as NumExpr, and computes
+    # as NumExpr does: the change in meaning is visible in the trees.
+    reread = formulate.from_numexpr(root_ast.to_numexpr())
+    assert str(reread) == str(numexpr_ast)
+    data = {"a": np.array([2.0]), "b": np.array([True])}
+    assert root_ast.evaluate(data).tolist() == [2.0]
+    assert reread.evaluate(data).tolist() == [True]
+
+
+def test_root_syntax_converts_only_what_could_be_an_integer():
+    assert str(formulate.from_root("x * 2.5 + pi")) == "add(mul(tofloat(x), 2.5), pi)"
+    assert str(formulate.from_root("sqrt(x) + 1")) == "add(sqrt(tofloat(x)), 1)"
+    assert str(formulate.from_root("Length$(x) * 2")) == ("mul(tofloat(length(x)), 2)")
+    assert str(formulate.from_root("true + (a && b)")) == (
+        "add(tofloat(true), tofloat(and(a, b)))"
+    )
+    # Comparisons, logical and bitwise operations take their operands as
+    # they are.
+    assert str(formulate.from_root("(a & 4) > b[0]")) == "gt(bitand(a, 4), b[0])"
 
 
 def test_root_syntax_booleans_count_as_numbers_in_awkward_arithmetic():
@@ -1625,17 +1762,6 @@ def test_root_syntax_booleans_preserve_pandas_series_index():
     assert isinstance(result, pd.Series)
     assert list(result.index) == index
     np.testing.assert_array_equal(result.to_numpy(), [1, 1, 2])
-
-
-def test_from_root_flag_does_not_leak_into_ast_representations():
-    for expression in ("a + b", "-a"):
-        root_ast = formulate.from_root(expression)
-        numexpr_ast = formulate.from_numexpr(expression)
-        assert repr(root_ast) == repr(numexpr_ast)
-        assert str(root_ast) == str(numexpr_ast)
-        assert root_ast.to_root() == numexpr_ast.to_root()
-        assert root_ast.to_numexpr() == numexpr_ast.to_numexpr()
-        assert root_ast.to_python() == numexpr_ast.to_python()
 
 
 def test_numexpr_syntax_uses_native_numpy_boolean_arithmetic():
