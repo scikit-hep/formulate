@@ -218,7 +218,9 @@ A bare name the expression reads as a constant, such as ``pi`` or ``tau``,
 cannot also be a variable: if ``variables`` has a value under that name,
 evaluation raises ``ValueError`` rather than silently using the constant.
 To treat such a name as a variable instead, parse the expression first with
-``variables=`` (for example ``formulate.from_root("tau + phi", variables=events)``).
+``variables=``, which takes the names
+(for example ``formulate.from_root("tau + phi", variables=["tau", "phi"])``, or
+``variables=events.fields`` for an awkward record array).
 A constant written as a call, such as ``TMath::TwoPi()``, could not have meant a
 variable, so a ``tau`` branch in the same data is no conflict:
 
