@@ -97,7 +97,10 @@ def _constant(node: AST.AST) -> Callable[[], AST.AST]:
 
 
 def _expand(
-    ptnode: lark.Tree, *, variables: Container[str] | None = None
+    ptnode: lark.Tree,
+    *,
+    variables: Container[str] | None = None,
+    root_syntax: bool = False,
 ) -> tuple[Sequence[Any], Callable[..., AST.AST]]:
     """Decompose one parse-tree node for `fold`.
 
@@ -110,10 +113,14 @@ def _expand(
         case lark.Tree(data=operator, children=(left, right)) if (
             operator in BINARY_OPERATORS
         ):
-            return (left, right), functools.partial(AST.BinaryOperator, operator)
+            return (left, right), functools.partial(
+                AST.BinaryOperator, operator, _from_root=root_syntax
+            )
 
         case lark.Tree(data=operator, children=operand) if operator in UNARY_OPERATORS:
-            return (operand[0],), functools.partial(AST.UnaryOperator, operator)
+            return (operand[0],), functools.partial(
+                AST.UnaryOperator, operator, _from_root=root_syntax
+            )
 
         case lark.Tree(data="matr", children=(array, *indices)):
             children = [array, *(elem.children[0] for elem in indices)]
@@ -193,13 +200,20 @@ def _expand(
             raise TypeError(msg)
 
 
-def toast(ptnode: lark.Tree, *, variables: Iterable[str] | None = None) -> AST.AST:
+def toast(
+    ptnode: lark.Tree,
+    *,
+    variables: Iterable[str] | None = None,
+    root_syntax: bool = False,
+) -> AST.AST:
     """Convert a lark parse tree into the backend-neutral AST."""
     if variables is None:
-        return fold(ptnode, _expand)
+        return fold(ptnode, functools.partial(_expand, root_syntax=root_syntax))
     known: Container[str] = (
         variables
         if isinstance(variables, (AbstractSet, Mapping))
         else frozenset(variables)
     )
-    return fold(ptnode, functools.partial(_expand, variables=known))
+    return fold(
+        ptnode, functools.partial(_expand, variables=known, root_syntax=root_syntax)
+    )

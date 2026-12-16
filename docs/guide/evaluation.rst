@@ -36,15 +36,18 @@ with ``^``, a power in ROOT and XOR in NumExpr, since the expression could
 have been meant either way.
 
 ``variables`` can be anything indexed by name: a ``dict`` of arrays, an
-awkward record array or a NumPy structured array. Lists are converted to NumPy
-arrays, as is any other kind of array, so a pandas ``DataFrame`` works as a
-mapping of its columns, whose index plays no part. A dotted ROOT branch name
-such as ``branch.leaf`` is looked up as written, or failing that within
-nested records (see :ref:`evaluation-variables`). Unlike
-``numexpr.evaluate``, nothing is read from the calling scope, so
-``variables`` may only be left out when the expression has no variables at
-all. A result that would be a scalar comes back as a zero-dimensional array,
-as it does from NumExpr:
+awkward record array, a NumPy structured array, a pandas ``DataFrame``, or a
+lazy :class:`~collections.abc.Mapping`. Formulate only calls ``__contains__``
+and ``__getitem__`` on ``variables``, and only for the names the expression
+actually needs — it never iterates over ``variables`` or calls ``len()``. The
+default ``"python"`` engine preserves containers such as pandas ``Series``
+(including their index) and NumPy object arrays, and returns a bare variable
+untouched. A dotted ROOT branch name such as ``branch.leaf`` is looked up as
+written, or failing that within nested records (see :ref:`evaluation-variables`).
+Unlike ``numexpr.evaluate``, nothing is read from the calling scope, so
+``variables`` may only be left out when the expression has no variables at all.
+A scalar expression returns a Python scalar in the ``"python"`` engine (and a
+zero-dimensional NumPy array in ``"numexpr"``):
 
 .. jupyter-execute::
 
@@ -126,62 +129,80 @@ picks one meaning and keeps it:
   NumExpr's ``^`` is XOR, so it is not defined for floating-point numbers,
   and a ``TypeError`` suggests ``**``, or ``syntax="root"``, where ``^`` is a
   power.
-* **Booleans count as 0 and 1** in arithmetic (``+``, ``-``, ``*``, ``/``,
-  ``%``, ``**`` and the unary signs), as they do in ROOT, so adding passed
-  cuts counts them. NumPy alone would add booleans as a logical OR, and refuse
-  to subtract or negate them:
+* **Booleans in arithmetic** depend on the syntax. In **ROOT syntax**,
+  arithmetic operators (``+``, ``-``, ``*``, ``/``, ``%``, ``**`` and the unary
+  signs) convert boolean operands to integers so they count as 0 and 1, as in
+  ROOT:
 
   .. jupyter-execute::
 
-     formulate.evaluate("(px > 2) + (py > 2)", data)
+     formulate.evaluate("(px > 2) + (py > 2)", data, syntax="root")
 
-  Logical, bitwise and comparison operators keep booleans as they are.
-* ``**`` computes in **floating point**. Integer and boolean bases are
-  promoted, so ``n ** -1`` is a fraction, as in ROOT, where NumPy alone would
-  refuse:
+  In **NumExpr syntax**, native Python/NumPy semantics apply: ``bool + bool``
+  on arrays is logical OR and ``-bool`` raises ``TypeError``. Logical, bitwise
+  and comparison operators keep booleans as they are in both syntaxes.
+* ``**`` dispatches through Python's ``operator.pow`` in the ``"python"``
+  engine, following native NumPy rules (so ``x ** 2`` uses NumPy's fast
+  ``np.square`` path, integer powers stay integral, and raising an integer
+  array to a negative integer power raises ``ValueError``):
 
   .. jupyter-execute::
 
-     formulate.evaluate("n ** -1", {"n": [1, 2, 4]})
+     formulate.evaluate("px ** -1", data)
 
 * ``%`` is floating-point modulo, as in NumExpr and NumPy, which is *not* what
   ROOT computes for negative or fractional operands. See :ref:`issues-modulo`.
-* Division by zero and invalid operations give ``inf`` and ``nan`` without a
-  warning, as in NumExpr (see :ref:`issues-division-by-zero` for ROOT). NumPy
-  computes both branches of ``where``, so without this a guarded expression
-  would warn about exactly the values it guards against:
-
-  .. jupyter-execute::
-
-     formulate.evaluate("where(x > 0, 1 / x, 0)", {"x": [0.0, 2.0]})
-
-  This takes precedence over an ``np.errstate`` you set for ``divide`` or
-  ``invalid``; overflow and underflow follow your settings as usual.
-* ROOT's ``a:b`` returns a tuple, one array per expression:
+* Division by zero and invalid operations give ``inf`` and ``nan`` (see
+  :ref:`issues-division-by-zero` for ROOT). The ``"python"`` engine does not
+  suppress NumPy's native ``RuntimeWarning``; use ``np.errstate`` if you want
+  to silence warnings on guarded expressions such as
+  ``where(x > 0, 1 / x, 0)``. The ``"numexpr"`` engine computes them silently.
+* ROOT's ``a:b`` returns a tuple, one value per expression:
 
   .. jupyter-execute::
 
      formulate.evaluate("px : px + py", data, syntax="root")
 
-These hold for the default engine. The ``"numexpr"`` engine hands the
-expression to NumExpr, and NumExpr's own rules apply instead, which differ for
-ROOT's logical operators on numbers, for booleans in arithmetic and for
-``**`` with integers; see :ref:`issues-engines`.
+These hold for the default ``"python"`` engine. The ``"numexpr"`` engine hands
+the expression to NumExpr, and NumExpr's own rules apply instead, which differ
+for ROOT's logical operators on numbers and for booleans in ROOT-syntax
+arithmetic; see :ref:`issues-engines`.
 
 .. _evaluation-types:
 
 Types
 ------------------
 
-Both engines compute in the types NumExpr has: ``bool``, ``int32``,
-``int64``, ``float32``, ``float64`` and ``complex128``. Any other input is
-converted before computing starts, as NumExpr converts it:
+Types follow the engine.
+
+The default ``"python"`` engine dispatches through Python's :mod:`operator`
+module and NumPy ufuncs with **native Python/NumPy typing** (NEP 50 weak scalar
+typing):
+
+* Input arrays keep their own dtypes: ``float32``, ``int8``, ``int16``,
+  ``uint32``, and so on are not widened, and a bare variable is returned
+  untouched.
+* Numeric literals and named constants such as ``pi`` are native Python
+  ``int`` and ``float`` values, so ``pt * 0.5`` and ``pt * pi`` stay
+  ``float32`` for a ``float32`` ``pt``.
+* Functions follow NumPy directly, so ``abs(n)`` stays ``int32`` for an
+  ``int32`` ``n``.
+* Unsigned integers wrap around natively, just as in NumPy:
+
+.. jupyter-execute::
+
+   pt = np.array([10.0, 20.0, 30.0], dtype=np.float32)
+   formulate.evaluate("pt * 0.5", {"pt": pt})
+
+The ``"numexpr"`` engine computes in the fixed set of types NumExpr supports:
+``bool``, ``int32``, ``int64``, ``float32``, ``float64`` and ``complex128``.
+Any other input is converted before computing starts:
 
 .. list-table::
    :header-rows: 1
 
    * - Input
-     - Computed as
+     - Computed as (``engine="numexpr"``)
    * - ``int8``, ``int16``, ``uint8``, ``uint16``
      - ``int32``
    * - ``uint32``, ``uint64``
@@ -191,28 +212,12 @@ converted before computing starts, as NumExpr converts it:
    * - ``complex64``
      - ``complex128``
 
-So an unsigned count goes below zero rather than wrapping around, as it does
-in ROOT, and a small integer does not overflow at 256:
-
-.. jupyter-execute::
-
-   n_jet = np.array([0, 1, 3], dtype=np.uint32)
-   formulate.evaluate("nJet - 1", {"nJet": n_jet})
-
-A ``uint64`` above ``2**63`` does wrap around, in both engines; event numbers,
-the usual 64-bit unsigned branch, stay far below that.
-
-The functions NumExpr computes in floating point only, such as ``sqrt``,
-``exp``, ``abs`` and ``floor``, give ``float64`` for an integer or boolean
-argument. A number written in the expression is typed as NumExpr types it: one
-with a decimal point, or a named constant such as ``pi``, is a ``float64``, so
-``x * 0.5`` is ``float64`` even for a ``float32`` ``x``. An integer is an
-``int32``, or an ``int64`` if it does not fit in one, so it leaves the type of
-an array alone (``x * 2`` stays ``float32``), and where there is no array
-type to take, as in ``where(a > 1, 1, 0)`` or ``1 + 2``, the result is an
-``int32``. From there, NumPy's rules
-combine the types, which agree with NumExpr's except where noted under
-:ref:`type differences between the engines <issues-engine-types>`.
+In ``engine="numexpr"``, float literals and constants are ``float64`` (so
+``pt * 0.5`` becomes ``float64``), integer literals are ``int32`` (or ``int64``
+if they do not fit), and functions such as ``sqrt``, ``exp``, ``abs`` and
+``floor`` give ``float64`` for an integer argument. See
+:ref:`type differences between the engines <issues-engine-types>` for the full
+comparison.
 
 A bare name the expression reads as a constant, such as ``pi`` or ``tau``,
 cannot also be a variable: if ``variables`` has a value under that name,
@@ -234,9 +239,12 @@ Engines
 
 ``engine=`` picks what does the computing:
 
-``"numpy"`` (the default)
-   Applies a NumPy function at each node of the expression. NumPy arrays and
-   awkward arrays, jagged ones too, both work. It supports everything below.
+``"python"`` (the default)
+   Dispatches through Python's :mod:`operator` module and NumPy ufuncs at each
+   node of the expression, with native Python/NumPy typing and container
+   preservation (including pandas ``Series`` and NumPy object arrays). NumPy
+   arrays and awkward arrays, jagged ones too, both work. It supports
+   everything below.
 
 ``"numexpr"``
    Renders the expression with :meth:`~formulate.AST.AST.to_numexpr` and passes
@@ -267,7 +275,7 @@ the expression is known to be supported there. The engines deliberately differ
 in what they accept; :ref:`issues-engines` lists where they also differ in what
 they compute.
 
-The NumPy engine supports every function that has a :meth:`~formulate.AST.AST.to_python`
+The Python engine supports every function that has a :meth:`~formulate.AST.AST.to_python`
 spelling, plus ``complex``, ``length`` and the reductions; the
 :ref:`expressions-evaluation` section of the expressions page has the details.
 
@@ -352,13 +360,16 @@ On a 1-D array, the entries are the only axis, so a reduction totals the whole
 array, as NumExpr's ``sum`` does. That is *not* what ROOT does with a scalar
 branch; see :ref:`issues-scalar-reductions`.
 
-Jagged data has to be in an awkward array. uproot's ``library="np"`` gives a
-jagged branch as a NumPy array of Python objects, one array per entry, which
-NumPy cannot compute on per entry; evaluation refuses it with a ``TypeError``.
-Read the branch with ``library="ak"`` instead, or convert it with
-``ak.Array``. A fixed-size branch, such as uproot's ``N * 3 * float64``, comes
-out of either library as a rectangular array, which mostly works but does not
-broadcast the way a jagged one does; see :ref:`issues-fixed-size`.
+For per-entry reductions and indexing, jagged data should be in an awkward
+array. uproot's ``library="np"`` gives a jagged branch as a NumPy array of
+Python objects, one array per entry: the ``"python"`` engine accepts object
+arrays natively (applying operators element-wise to each inner array), while
+the ``"numexpr"`` engine refuses them with a ``TypeError``. Read the branch
+with ``library="ak"`` (or convert it with ``ak.Array``) for per-entry
+reductions such as ``Sum$``. A fixed-size branch, such as uproot's
+``N * 3 * float64``, comes out of either library as a rectangular array, which
+mostly works but does not broadcast the way a jagged one does; see
+:ref:`issues-fixed-size`.
 
 Errors
 ------------------

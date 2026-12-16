@@ -288,14 +288,14 @@ class AST(metaclass=ABCMeta):
         self,
         variables: Any = None,  # noqa: ANN401
         *,
-        engine: typing.Literal["numpy", "numexpr"] = "numpy",
+        engine: typing.Literal["python", "numexpr"] = "python",
     ) -> Any:  # noqa: ANN401
         """Compute the expression on arrays.
 
         This is :func:`formulate.evaluate` for an expression that has already
         been parsed, which is worth doing when the same expression is computed
-        on many batches of data; see there for the parameters, the result and
-        the errors.
+        on many batches of data; see there for the parameters (including the
+        mapping contract on `variables`), the result and the errors.
 
         .. code-block:: pycon
 
@@ -401,7 +401,8 @@ class Literal(AST):
         return lambda: text
 
     def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:
-        value = evaluator.literal(self.value)
+        del evaluator
+        value = self.value
         return lambda: value
 
 
@@ -503,6 +504,7 @@ class UnaryOperator(AST):
 
     operator: str
     operand: AST
+    _from_root: bool = field(default=False, repr=False, kw_only=True)
 
     def _children(self) -> Sequence[AST]:
         return (self.operand,)
@@ -521,7 +523,8 @@ class UnaryOperator(AST):
 
     def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:
         # Every engine implements every operator.
-        return evaluator.operators[self.operator]
+        table = evaluator.root_operators if self._from_root else evaluator.operators
+        return table[self.operator]
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -536,6 +539,7 @@ class BinaryOperator(AST):
     operator: str
     left: AST
     right: AST
+    _from_root: bool = field(default=False, repr=False, kw_only=True)
 
     def _children(self) -> Sequence[AST]:
         return (self.left, self.right)
@@ -566,7 +570,8 @@ class BinaryOperator(AST):
                 return lambda outputs, right: (*outputs, right)
             return lambda left, right: (left, right)
         # Every engine implements every operator.
-        return evaluator.operators[self.operator]
+        table = evaluator.root_operators if self._from_root else evaluator.operators
+        return table[self.operator]
 
 
 def _is_integer_literal(node: AST) -> typing.TypeGuard[Literal]:

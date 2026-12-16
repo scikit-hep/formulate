@@ -1,10 +1,11 @@
 """Evaluation of parsed expressions, with both engines.
 
-The NumPy engine is checked against NumPy written out by hand, and against the
-NumExpr engine wherever both accept an expression, since agreeing with NumExpr
-is what lets the NumPy engine stand in for it. The jagged semantics -- what
-``Sum$``, ``Min$`` and ``arr[i]`` do with a variable number of values per entry
--- were taken from ROOT's TTreeFormula on a ``v[n]/D`` branch holding
+The ``"python"`` engine dispatches through Python's :mod:`operator` module and
+NumPy ufuncs with native Python/NumPy typing, and is checked against NumPy
+written out by hand and (for value agreement where dtypes do not differ)
+against the ``"numexpr"`` engine. The jagged semantics -- what ``Sum$``,
+``Min$`` and ``arr[i]`` do with a variable number of values per entry -- were
+taken from ROOT's TTreeFormula on a ``v[n]/D`` branch holding
 ``[[1, 2, 3], [], [4, 5]]``, and are pinned here with awkward arrays.
 """
 
@@ -13,6 +14,7 @@ from __future__ import annotations
 import math
 import re
 import sys
+from collections.abc import Mapping
 
 import awkward as ak
 import numpy as np
@@ -48,7 +50,7 @@ NESTED_VALUES = ak.Array(
 )
 
 
-def numpy_engine(expression, variables=DATA, syntax="numexpr"):
+def python_engine(expression, variables=DATA, syntax="numexpr"):
     return formulate.evaluate(expression, variables, syntax=syntax)
 
 
@@ -61,34 +63,36 @@ def numexpr_engine(expression, variables=DATA, syntax="numexpr"):
 
 def test_every_operator_has_an_implementation():
     """`multi_out` is the exception: it builds a tuple and is not looked up."""
-    operators, _, _ = _evaluation._numpy_tables()
-    assert set(operators) == (UNARY_OPERATORS | BINARY_OPERATORS) - {"multi_out"}
+    operators, root_operators, _, _ = _evaluation._python_tables()
+    expected = (UNARY_OPERATORS | BINARY_OPERATORS) - {"multi_out"}
+    assert set(operators) == expected
+    assert set(root_operators) == expected
 
 
 def test_every_constant_has_a_value():
-    _, _, constants = _evaluation._numpy_tables()
+    _, _, _, constants = _evaluation._python_tables()
     assert set(constants) == CONSTANTS
 
 
 def test_function_table_only_uses_canonical_names():
-    _, functions, _ = _evaluation._numpy_tables()
+    _, _, functions, _ = _evaluation._python_tables()
     assert set(functions) <= FUNCTIONS
 
 
 @pytest.mark.parametrize("name", sorted(CONSTANTS))
 def test_constants_evaluate_to_their_value(name):
-    _, _, constants = _evaluation._numpy_tables()
+    _, _, _, constants = _evaluation._python_tables()
     result = formulate.evaluate(name)
     expected = constants[name]
     if isinstance(expected, float) and math.isnan(expected):
-        assert np.isnan(result)
+        assert math.isnan(result)
     else:
         assert result == expected
 
 
-# --- Agreement with NumPy written by hand ---
+# --- Agreement with Python/NumPy written by hand ---
 
-NUMPY_CASES = [
+PYTHON_CASES = [
     ("x + y", X + Y),
     ("x - y", X - Y),
     ("x * y", X * Y),
@@ -123,9 +127,9 @@ NUMPY_CASES = [
 ]
 
 
-@pytest.mark.parametrize(("expression", "expected"), NUMPY_CASES)
-def test_numpy_engine_matches_numpy(expression, expected):
-    np.testing.assert_array_equal(numpy_engine(expression), expected)
+@pytest.mark.parametrize(("expression", "expected"), PYTHON_CASES)
+def test_python_engine_matches_numpy(expression, expected):
+    np.testing.assert_array_equal(python_engine(expression), expected)
 
 
 ROOT_CASES = [
@@ -144,7 +148,7 @@ ROOT_CASES = [
 
 @pytest.mark.parametrize(("expression", "expected"), ROOT_CASES)
 def test_root_syntax_matches_numpy(expression, expected):
-    np.testing.assert_array_equal(numpy_engine(expression, syntax="root"), expected)
+    np.testing.assert_array_equal(python_engine(expression, syntax="root"), expected)
 
 
 def test_parsed_expression_evaluates_directly():
@@ -155,9 +159,9 @@ def test_parsed_expression_evaluates_directly():
     )
 
 
-# --- Agreement with the NumExpr engine ---
+# --- Value agreement across engines ---
 
-SHARED = [case for case, _ in NUMPY_CASES if "complex" not in case] + [
+SHARED = [case for case, _ in PYTHON_CASES if "complex" not in case] + [
     "where((x > 0) & (y < 1), x * pi, -y)",
     "sqrt(x ** 2 + y ** 2) > 1",
 ]
@@ -166,7 +170,7 @@ SHARED = [case for case, _ in NUMPY_CASES if "complex" not in case] + [
 @pytest.mark.parametrize("expression", SHARED)
 def test_engines_agree(expression):
     np.testing.assert_allclose(
-        numpy_engine(expression), numexpr_engine(expression), rtol=1e-12
+        python_engine(expression), numexpr_engine(expression), rtol=1e-12
     )
 
 
@@ -181,7 +185,7 @@ finite = st.floats(min_value=-1e6, max_value=1e6, allow_nan=False)
 def test_engines_agree_on_arbitrary_data(x, y):
     expression = "where(x > y, x * 2.5 - y, (x + y) / 3) + abs(x) * (y >= 0)"
     np.testing.assert_allclose(
-        numpy_engine(expression, {"x": x, "y": y}),
+        python_engine(expression, {"x": x, "y": y}),
         numexpr_engine(expression, {"x": x, "y": y}),
         rtol=1e-12,
     )
@@ -201,6 +205,85 @@ def test_numexpr_engine_supports_only_what_numexpr_can_spell():
         numexpr_engine("TMath::Min(x, y)", syntax="root")
     with pytest.raises(ValueError, match="forbidden in NumExpr"):
         numexpr_engine("m[0]", {"m": np.ones((2, 2))}, syntax="root")
+
+
+REAL_DTYPES = [
+    "int8",
+    "int16",
+    "int32",
+    "int64",
+    "uint8",
+    "uint16",
+    "uint32",
+    "uint64",
+    "float16",
+    "float32",
+    "float64",
+]
+# Positive values that do not overflow or wrap in any real dtype for the
+# expressions below.
+POSITIVE = np.array([1, 2, 3, 4])
+
+VALUE_AGREE_REAL = [
+    "x",
+    "x + 0",
+    "x * 2",
+    "x + x",
+    "x - 1",
+    "x + 0.5",
+    "x * 0.5",
+    "x / 2",
+    "x % 2",
+    "x > 1",
+    "x == 1",
+    "x * pi",
+    "where(x > 1, x, 0)",
+    "where(x > 1, x, 0.5)",
+    "where(x > 1, 1, 0)",
+    "where(x > 1, 1, 2.5)",
+    "x * (1 + 2)",
+    "sqrt(x)",
+    "exp(x)",
+    "log(x + 1)",
+    "sin(x)",
+    "arctan2(x, 2)",
+    "abs(x)",
+    "floor(x)",
+    "ceil(x)",
+    "sum(x)",
+    "prod(x + 1)",
+    "min(x)",
+    "max(x)",
+]
+VALUE_AGREE_BOOLEANS = [
+    "x",
+    "x == 1",
+    "x & x",
+    "~x",
+    "where(x, 1.5, 0.5)",
+    "sum(x)",
+    "prod(x)",
+    "min(x)",
+    "max(x)",
+]
+VALUE_AGREE_COMPLEX = ["x", "x + 0", "x * 2", "-x", "x * 0.5", "sqrt(x)", "exp(x)"]
+
+
+@pytest.mark.parametrize(
+    ("expression", "dtype"),
+    [(e, d) for e in VALUE_AGREE_REAL for d in REAL_DTYPES]
+    + [(e, "bool") for e in VALUE_AGREE_BOOLEANS]
+    + [(e, d) for e in VALUE_AGREE_COMPLEX for d in ("complex64", "complex128")],
+)
+def test_engines_agree_on_values_across_dtypes(expression, dtype):
+    """Where native dtypes do not overflow or wrap, both engines agree on
+    values (though their result dtypes may differ)."""
+    data = {"x": POSITIVE.astype(dtype)}
+    expected = numexpr_engine(expression, data)
+    result = python_engine(expression, data)
+    # float16 and float32 ufuncs can differ slightly from NumExpr's float32/64.
+    rtol = 1e-2 if dtype in {"float16", "int8", "uint8"} else 1e-6
+    np.testing.assert_allclose(result, expected, rtol=rtol)
 
 
 # --- Reductions ---
@@ -225,18 +308,16 @@ REDUCED = {
 @pytest.mark.parametrize("value", REDUCED.values(), ids=REDUCED.keys())
 @pytest.mark.parametrize("argument", ["v", "v * 2", "v > 1"])
 def test_engines_agree_on_reductions(argument, value, function):
-    """NumExpr computes the argument, and the NumPy engine's reduction reduces
+    """NumExpr computes the argument, and the Python engine's reduction reduces
     it per entry, whatever the input's shape and missing values."""
     expression = f"{function}({argument})"
-    expected = numpy_engine(expression, {"v": value})
+    expected = python_engine(expression, {"v": value})
     result = numexpr_engine(expression, {"v": value})
-    assert type(result) is type(expected)
     if isinstance(expected, ak.Array):
-        assert ak.type(result) == ak.type(expected)
+        assert isinstance(result, ak.Array)
         # assert_equal, unlike ==, counts NaN as equal to NaN.
         np.testing.assert_equal(result.to_list(), expected.to_list())
     else:
-        assert result.dtype == expected.dtype
         np.testing.assert_array_equal(result, expected)
 
 
@@ -276,7 +357,7 @@ def test_min_and_max_of_a_flat_array_skip_nan(value, function, engine):
 
 def test_min_of_nan_keeps_the_dtype():
     v = ak.values_astype(ak.Array([[NAN, 2.0], [NAN], []]), np.float32)
-    result = numpy_engine("Min$(v)", {"v": v}, "root")
+    result = python_engine("Min$(v)", {"v": v}, "root")
     np.testing.assert_equal(result.to_list(), [2.0, NAN, 0.0])
     assert str(ak.type(result)) == "3 * float32"
 
@@ -296,35 +377,33 @@ def test_min_of_nan_keeps_the_dtype():
 def test_engines_agree_on_reductions_of_constants(expression, expected):
     """NumExpr alone reduces a constant float as if it had two entries."""
     result = numexpr_engine(expression)
-    reference = numpy_engine(expression)
+    reference = python_engine(expression)
     assert result.shape == reference.shape == ()
     assert result.dtype == reference.dtype
     assert result == reference == expected
 
 
 def test_reductions_work_per_entry():
-    np.testing.assert_array_equal(numpy_engine("Sum$(m)", {"m": M}, "root"), M.sum(1))
-    np.testing.assert_array_equal(numpy_engine("Min$(m)", {"m": M}, "root"), M.min(1))
-    np.testing.assert_array_equal(numpy_engine("Max$(m)", {"m": M}, "root"), M.max(1))
-    np.testing.assert_array_equal(numpy_engine("prod(m)", {"m": M}), M.prod(1))
+    np.testing.assert_array_equal(python_engine("Sum$(m)", {"m": M}, "root"), M.sum(1))
+    np.testing.assert_array_equal(python_engine("Min$(m)", {"m": M}, "root"), M.min(1))
+    np.testing.assert_array_equal(python_engine("Max$(m)", {"m": M}, "root"), M.max(1))
+    np.testing.assert_array_equal(python_engine("prod(m)", {"m": M}), M.prod(1))
 
 
 def test_min_and_max_of_empty_entries_are_zero():
     empty = np.zeros((3, 0))
     for function in ("Min$", "Max$"):
         np.testing.assert_array_equal(
-            numpy_engine(f"{function}(m)", {"m": empty}, "root"), np.zeros(3)
+            python_engine(f"{function}(m)", {"m": empty}, "root"), np.zeros(3)
         )
-    np.testing.assert_array_equal(numpy_engine("Sum$(m)", {"m": empty}, "root"), 0)
+    np.testing.assert_array_equal(python_engine("Sum$(m)", {"m": empty}, "root"), 0)
 
 
 def test_min_and_max_of_a_one_dimensional_awkward_array():
-    """These reduce to a scalar, or to None when empty, rather than an array."""
+    """These reduce to a scalar, or to 0 when empty, rather than an array."""
     flat = ak.Array([3.0, 1.0, 2.0])
     for function, expected in (("min", 1.0), ("max", 3.0)):
         result = formulate.evaluate(f"{function}(x)", {"x": flat})
-        assert isinstance(result, np.ndarray)
-        assert result.shape == ()
         assert result == expected
         empty = ak.Array(np.array([], dtype=np.float64))
         assert formulate.evaluate(f"{function}(x)", {"x": empty}) == 0
@@ -339,10 +418,10 @@ def test_min_of_empty_entries_keeps_the_dtype(dtype):
 @pytest.mark.parametrize("function", ["Min$", "Max$"])
 def test_awkward_min_and_max_keep_float32(function):
     v = ak.values_astype(V, np.float32)
-    result = numpy_engine(f"{function}(v)", {"v": v}, "root")
+    result = python_engine(f"{function}(v)", {"v": v}, "root")
     assert str(ak.type(result)) == "3 * float32"
     empty = ak.Array(np.array([], dtype=np.float32))
-    result = numpy_engine(f"{function}(v)", {"v": empty}, "root")
+    result = python_engine(f"{function}(v)", {"v": empty}, "root")
     assert result.dtype == np.float32
     assert result == 0
 
@@ -352,9 +431,9 @@ def test_awkward_min_keeps_missing_entries_missing():
     it does for Sum$ and Length$."""
     v = ak.Array([[1.0, 2.0], None, [], [None]])
     data = {"v": v}
-    assert numpy_engine("Min$(v)", data, "root").to_list() == [1.0, None, 0.0, 0.0]
-    assert numpy_engine("Sum$(v)", data, "root").to_list() == [3.0, None, 0.0, 0.0]
-    assert numpy_engine("Length$(v)", data, "root").to_list() == [2, None, 0, 1]
+    assert python_engine("Min$(v)", data, "root").to_list() == [1.0, None, 0.0, 0.0]
+    assert python_engine("Sum$(v)", data, "root").to_list() == [3.0, None, 0.0, 0.0]
+    assert python_engine("Length$(v)", data, "root").to_list() == [2, None, 0, 1]
 
 
 def test_awkward_min_of_only_missing_values():
@@ -399,20 +478,51 @@ def test_int32_reductions_do_not_overflow(engine):
         assert result.dtype == np.int32
 
 
-# --- Dtypes and result types ---
+# --- Python engine: native NumPy/Python dtypes ---
 
 
-def test_power_is_floating_point():
-    """ROOT gives 1/n; NumPy alone would raise on an integer to a negative power."""
-    np.testing.assert_array_equal(numpy_engine("n ** -1"), 1 / N)
-    assert numpy_engine("n ** 2").dtype == np.float64
-    assert numpy_engine("2 ** -1") == 0.5
+def test_python_engine_keeps_native_float32_under_nep50():
+    """Python float literals and constants are weakly typed under NEP 50, so
+    float32 arrays stay float32."""
+    f = np.array([2.0, 4.0], dtype=np.float32)
+    for expression in ("f * 0.5", "f * pi", "f + 1.5", "f * 2", "f ** 2"):
+        result = python_engine(expression, {"f": f})
+        assert result.dtype == np.float32
+    assert python_engine("complex(f, f)", {"f": f}).dtype == np.complex64
+    assert python_engine("pow(x, 2)", {"x": X + 1j}).dtype == np.complex128
 
 
-def test_power_keeps_float32_and_complex():
-    x32 = X.astype(np.float32)
-    assert formulate.evaluate("x ** 2", {"x": x32}).dtype == np.float32
-    assert formulate.evaluate("pow(x, 2)", {"x": X + 1j}).dtype == np.complex128
+def test_python_engine_keeps_native_integer_and_unsigned_dtypes():
+    """No NumExpr widening: uint32 wraps natively, narrow ints stay narrow,
+    and abs() keeps integer dtypes."""
+    u32 = np.array([0, 1, 3], dtype=np.uint32)
+    result = python_engine("nJet - 1", {"nJet": u32})
+    assert result.dtype == np.uint32
+    np.testing.assert_array_equal(result, u32 - 1)
+
+    i8 = np.array([-3, 4], dtype=np.int8)
+    i16 = np.array([-5, 6], dtype=np.int16)
+    i32 = np.array([-7, 8], dtype=np.int32)
+    assert python_engine("x + 1", {"x": i8}).dtype == np.int8
+    assert python_engine("x + 1", {"x": i16}).dtype == np.int16
+    assert python_engine("abs(x)", {"x": i32}).dtype == np.int32
+    assert python_engine("abs(x)", {"x": i16}).dtype == np.int16
+    np.testing.assert_array_equal(python_engine("abs(x)", {"x": i32}), [7, 8])
+
+    u8 = np.array([200, 10], dtype=np.uint8)
+    assert python_engine("x + x", {"x": u8}).dtype == np.uint8
+    np.testing.assert_array_equal(python_engine("x + x", {"x": u8}), u8 + u8)
+
+
+def test_python_engine_native_power_semantics():
+    """Integer ** positive integer stays integral; integer ** negative integer
+    raises ValueError as in NumPy; Python scalar ** negative integer is float."""
+    assert python_engine("n ** 2").dtype == N.dtype
+    np.testing.assert_array_equal(python_engine("n ** 2"), N**2)
+    with pytest.raises(ValueError, match="negative integer powers"):
+        python_engine("n ** -1")
+    assert python_engine("2 ** -1") == 0.5
+    assert type(python_engine("2 ** -1")) is float
 
 
 @pytest.mark.parametrize("engine", _evaluation.ENGINES)
@@ -421,8 +531,6 @@ def test_power_keeps_float32_and_complex():
     [("b ** f", [1.0, 0.0]), ("2 ** f", [4.0, 8.0])],
 )
 def test_power_with_a_float32_exponent_stays_float32(expression, expected, engine):
-    """The base is only promoted to make the result floating point, which a
-    floating-point exponent already does; promoting it anyway gave float64."""
     data = {"b": np.array([True, False]), "f": np.array([2.0, 3.0], np.float32)}
     result = formulate.evaluate(expression, data, engine=engine)
     assert result.dtype == np.float32
@@ -435,384 +543,45 @@ def test_power_with_a_float32_exponent_stays_float32(expression, expected, engin
     assert str(ak.type(result)) == "3 * var * float32"
 
 
-# --- Input types, which follow NumExpr's in both engines ---
-
-# NumExpr computes in bool, int32, int64, float32, float64 and complex128 only,
-# and so does the NumPy engine: every other input type is converted first.
-WIDENED = {
-    "int8": "int32",
-    "int16": "int32",
-    "uint8": "int32",
-    "uint16": "int32",
-    "uint32": "int64",
-    "uint64": "int64",
-    "float16": "float32",
-    "complex64": "complex128",
-}
-REAL_DTYPES = [
-    "int8",
-    "int16",
-    "int32",
-    "int64",
-    "uint8",
-    "uint16",
-    "uint32",
-    "uint64",
-    "float16",
-    "float32",
-    "float64",
-]
-TYPED = np.array([0, 1, 3, 7])
-
-AGREE_ON_REAL_NUMBERS = [
-    "x",
-    "x + 0",
-    "x * 2",
-    "x + x",
-    "-x",
-    "x - 1",
-    "x + 0.5",
-    "x * 0.5",
-    "x / 2",
-    "x % 2",
-    "x > 1",
-    "x == 1",
-    "x * pi",
-    "where(x > 1, x, 0)",
-    "where(x > 1, x, 0.5)",
-    "where(x > 1, 1, 0)",
-    "where(x > 1, 1, 2.5)",
-    "x * -2",
-    "x - -3",
-    "x * (1 + 2)",
-    "x + (2 - 3)",
-    "sqrt(x)",
-    "exp(x)",
-    "log(x + 1)",
-    "sin(x)",
-    "arctan2(x, 2)",
-    "abs(x)",
-    "floor(x)",
-    "ceil(x)",
-    "sum(x)",
-    "prod(x + 1)",
-    "min(x)",
-    "max(x)",
-]
-AGREE_ON_BOOLEANS = [
-    "x",
-    "x == 1",
-    "x & x",
-    "~x",
-    "where(x, 1.5, 0.5)",
-    "sum(x)",
-    "prod(x)",
-    "min(x)",
-    "max(x)",
-]
-AGREE_ON_COMPLEX_NUMBERS = ["x", "x + 0", "x * 2", "-x", "x * 0.5", "sqrt(x)", "exp(x)"]
+def test_python_engine_scalar_expressions_return_python_scalars():
+    result = python_engine("1 + 2")
+    assert type(result) is int
+    assert result == 3
+    pi_two = python_engine("2 * pi")
+    assert type(pi_two) is float
+    assert pi_two == 2 * math.pi
 
 
-@pytest.mark.parametrize(
-    ("expression", "dtype"),
-    [(e, d) for e in AGREE_ON_REAL_NUMBERS for d in REAL_DTYPES]
-    + [(e, "bool") for e in AGREE_ON_BOOLEANS]
-    + [(e, d) for e in AGREE_ON_COMPLEX_NUMBERS for d in ("complex64", "complex128")],
-)
-def test_engines_agree_on_the_type_of_the_result(expression, dtype):
-    data = {"x": TYPED.astype(dtype)}
-    expected = numexpr_engine(expression, data)
-    result = numpy_engine(expression, data)
-    assert result.dtype == expected.dtype
-    # NumExpr has float32 functions of its own, which can differ in the last
-    # place from NumPy's.
-    np.testing.assert_allclose(result, expected, rtol=1e-6)
+def test_python_engine_where_with_literals_uses_native_numpy_dtype():
+    b = np.array([True, False])
+    result = python_engine("where(b, 1, 0)", {"b": b})
+    assert result.dtype == np.where(b, 1, 0).dtype
+    np.testing.assert_array_equal(result, [1, 0])
 
 
-@pytest.mark.parametrize("dtype", sorted(WIDENED))
-def test_inputs_are_widened_as_numexpr_does(dtype):
-    for engine in _evaluation.ENGINES:
-        result = formulate.evaluate("x", {"x": TYPED.astype(dtype)}, engine=engine)
-        assert result.dtype == WIDENED[dtype]
-
-
-@pytest.mark.parametrize("engine", _evaluation.ENGINES)
-def test_unsigned_integers_do_not_wrap_around(engine):
-    """NanoAOD's nJet is a UInt_t, a uint32 in uproot; ROOT gives -1 here."""
-    n_jet = np.array([0, 1, 3], dtype=np.uint32)
-    result = formulate.evaluate("nJet - 1", {"nJet": n_jet}, engine=engine)
-    assert result.tolist() == [-1, 0, 2]
-    assert result.dtype == np.int64
-
-
-@pytest.mark.parametrize("engine", _evaluation.ENGINES)
-def test_small_integers_do_not_overflow(engine):
-    x = np.array([200, 10], dtype=np.uint8)
-    for expression, expected in (("x * 2", [400, 20]), ("x + x", [400, 20])):
-        result = formulate.evaluate(expression, {"x": x}, engine=engine)
-        assert result.tolist() == expected
-    result = formulate.evaluate("-x", {"x": x}, engine=engine)
-    assert result.tolist() == [-200, -10]
-
-
-@pytest.mark.parametrize("engine", _evaluation.ENGINES)
-def test_functions_of_integers_are_float64(engine):
-    """NumPy alone would compute exp of an int8 in float16, overflowing at 12."""
-    small = {"x": np.array([12], dtype=np.int8), "y": np.array([4], dtype=np.int16)}
-    result = formulate.evaluate("exp(x)", small, engine=engine)
-    assert result.dtype == np.float64
-    assert np.isfinite(result).all()
-    assert formulate.evaluate("sqrt(y)", small, engine=engine).dtype == np.float64
-    assert formulate.evaluate("abs(-y)", small, engine=engine).dtype == np.float64
-
-
-def test_functions_of_booleans_are_float64():
-    """Where NumExpr makes them float32, a documented difference."""
-    data = {"b": np.array([True, False])}
-    assert numpy_engine("sqrt(b)", data).dtype == np.float64
-    assert numexpr_engine("sqrt(b)", data).dtype == np.float32
-
-
-def test_awkward_inputs_are_widened_without_losing_their_structure():
-    n = ak.values_astype(ak.Array([[0, 1], None, [], [3, None]]), np.uint32)
-    for engine in _evaluation.ENGINES:
-        result = formulate.evaluate("n - 1", {"n": n}, engine=engine)
-        assert result.to_list() == [[-1, 0], None, [], [2, None]]
-        assert str(ak.type(result)) == "4 * option[var * ?int64]"
-    small = ak.values_astype(ak.Array([[4], []]), np.int16)
-    result = numpy_engine("sqrt(x)", {"x": small})
-    assert str(ak.type(result)) == "2 * var * float64"
-
-
-@pytest.mark.parametrize("dtype", sorted(WIDENED))
-@pytest.mark.parametrize("jagged", [False, True], ids=["flat", "jagged"])
-def test_awkward_inputs_are_widened_in_the_numexpr_engine(dtype, jagged):
-    """awkward's NumExpr wrapper casts 'safe' unless told otherwise, which
-    refuses the uint64 that plain NumExpr reads as an int64."""
-    values = TYPED.astype(dtype)
-    x = ak.unflatten(values, [2, 0, 2]) if jagged else ak.Array(values)
-    result = numexpr_engine("x + 1", {"x": x})
-    assert ak.to_list(ak.flatten(result, axis=None)) == [1, 2, 4, 8]
-    assert _awkward_dtype(result) == WIDENED[dtype]
-    assert ak.to_list(result) == ak.to_list(numpy_engine("x + 1", {"x": x}))
-
-
-def test_awkward_records_are_left_for_awkward_to_refuse():
+def test_python_engine_awkward_empty_and_records():
+    result = python_engine("where(x > 1, x, 0)", {"x": ak.Array([])})
+    assert str(ak.type(result)) == "0 * int64"
     records = ak.Array([{"a": 1, "b": 2.0}])
     with pytest.raises(ValueError, match="cannot broadcast records"):
-        numpy_engine("-x", {"x": records})
+        python_engine("-x", {"x": records})
+    with pytest.raises(ValueError, match="cannot broadcast records"):
+        python_engine("-x", {"x": records}, syntax="root")
 
 
-@pytest.mark.parametrize("engine", _evaluation.ENGINES)
-def test_an_awkward_array_of_unknown_type_is_float64(engine):
-    """``ak.Array([])`` has no type yet; NumExpr reads it as float64."""
-    result = formulate.evaluate(
-        "where(x > 1, x, 0)", {"x": ak.Array([])}, engine=engine
-    )
-    assert str(ak.type(result)) == "0 * float64"
-
-
-@pytest.mark.parametrize("engine", _evaluation.ENGINES)
-@pytest.mark.parametrize(
-    "value", [np.uint32(0), np.array(0, dtype=np.uint8)], ids=["scalar", "0-d"]
-)
-def test_zero_dimensional_inputs_are_widened(value, engine):
-    result = formulate.evaluate("x - 1", {"x": value}, engine=engine)
-    assert result.shape == ()
-    assert result == -1
-
-
-@pytest.mark.parametrize(
-    "expression",
-    [
-        "2",
-        "-3",
-        "1 + 2",
-        "7 % 4",
-        "~1",
-        "1 & 3",
-        "2147483647 + 1",
-        "2147483648 - 1",
-        "-2147483648",
-        "-9223372036854775808",
-        "where(true, 1, 0)",
-        "1 + 2 > 2",
-        "1 / 2",
-    ],
-)
-def test_engines_agree_on_the_type_of_literals(expression):
-    """An integer literal is NumExpr's int32 on its own too, as is any
-    integer computed from literals alone, rather than NumPy's int64."""
-    expected = numexpr_engine(expression)
-    result = numpy_engine(expression)
-    assert result.dtype == expected.dtype
-    assert result == expected
-
-
-@pytest.mark.parametrize("engine", _evaluation.ENGINES)
-@pytest.mark.parametrize(
-    ("expression", "data", "expected"),
-    [
-        ("where(b, 1, 0)", {"b": np.array([True, False])}, "int32"),
-        ("where(b, b, 2)", {"b": np.array([True, False])}, "int32"),
-        ("where(b, 1, b)", {"b": np.array([True, False])}, "int32"),
-        ("where(b, 3000000000, 0)", {"b": np.array([True, False])}, "int64"),
-        (
-            "where(b, 1, n)",
-            {"b": np.array([True]), "n": np.array([5], np.int64)},
-            "int64",
-        ),
-        (
-            "where(b, 1, f)",
-            {"b": np.array([True]), "f": np.ones(1, np.float32)},
-            "float32",
-        ),
-    ],
-)
-def test_integer_literals_in_where_are_int32(expression, data, expected, engine):
-    """Next to nothing but literals and booleans, there is no type for an
-    integer literal to take, so it is NumExpr's int32, as it is there."""
-    assert formulate.evaluate(expression, data, engine=engine).dtype == expected
-
-
-@pytest.mark.parametrize("engine", _evaluation.ENGINES)
-def test_integer_literals_in_jagged_where_are_int32(engine):
-    data = {"a": ak.Array([[0.5, 2.0], [], [3.0]])}
-    result = formulate.evaluate("where(a > 1, 1, 0)", data, engine=engine)
-    assert result.to_list() == [[0, 1], [], [1]]
-    assert str(ak.type(result)) == "3 * var * int32"
-
-
-@pytest.mark.parametrize("engine", _evaluation.ENGINES)
-@pytest.mark.parametrize(
-    "expression",
-    [
-        "9223372036854775807 + 1",
-        "4611686018427387904 * 4",
-        "-(-9223372036854775807 - 1) + 0",
-    ],
-)
-def test_literals_that_leave_int64_raise(expression, engine):
-    """Rather than wrapping around silently, as NumPy's int64 would."""
-    with pytest.raises(OverflowError):
-        formulate.evaluate(expression, engine=engine)
-
-
-@pytest.mark.parametrize("engine", _evaluation.ENGINES)
-@pytest.mark.parametrize(
-    ("expression", "expected"),
-    [
-        ("(2147483647 + 1) + n", [2147483649]),
-        ("where(b, 2147483647 + 1, n)", [2147483648]),
-    ],
-)
-def test_folded_literals_too_big_for_int32_are_int64(expression, expected, engine):
-    """As a literal written that big is, rather than overflowing the int32."""
-    data = {"n": np.array([1], dtype=np.int32), "b": np.array([True])}
-    result = formulate.evaluate(expression, data, engine=engine)
-    assert result.tolist() == expected
-    assert result.dtype == np.int64
-
-
-def test_functions_of_literals_alone_are_float64():
-    """NumExpr computes a function of literals alone in Python, as it parses
-    the expression, so its type there is whatever Python and NumPy make of
-    the answer; the NumPy engine applies FLOATING as it does to an array."""
-    assert numpy_engine("abs(-3)").dtype == np.float64
-    assert numpy_engine("floor(3)").dtype == np.float64
-
-
-@pytest.mark.parametrize("engine", _evaluation.ENGINES)
-def test_literals_are_typed_as_numexpr_types_them(engine):
-    """A float literal or constant is float64, and an integer too big for an
-    int32 is an int64, rather than taking the type of the array."""
-    data = {"n": np.array([1, 2], dtype=np.int32), "f": np.ones(2, dtype=np.float32)}
-    result = formulate.evaluate("n + 3000000000", data, engine=engine)
-    assert result.tolist() == [3000000001, 3000000002]
-    assert result.dtype == np.int64
-    assert formulate.evaluate("f * 0.5", data, engine=engine).dtype == np.float64
-    assert formulate.evaluate("f * pi", data, engine=engine).dtype == np.float64
-    assert formulate.evaluate("f * 2", data, engine=engine).dtype == np.float32
-    assert formulate.evaluate("n * 2", data, engine=engine).dtype == np.int32
-
-
-def test_integers_with_float32_follow_numpy():
-    """A documented difference: NumExpr computes these in float32, which
-    cannot hold every int32."""
-    data = {"n": np.array([2**24 + 1], dtype=np.int32), "f": np.ones(1, np.float32)}
-    result = numpy_engine("n * f", data)
-    assert result.dtype == np.float64
-    assert result.tolist() == [2**24 + 1]
-    assert numexpr_engine("n * f", data).dtype == np.float32
-
-
-def test_abs_of_a_complex_number_is_real():
-    """A documented difference: NumExpr's is complex, with no imaginary part."""
-    data = {"z": np.array([3 + 4j])}
-    assert numpy_engine("abs(z)", data).tolist() == [5.0]
-    assert numexpr_engine("abs(z)", data).tolist() == [5 + 0j]
-
-
-def test_complex_parts_of_booleans_follow_each_library():
-    """A documented difference: NumExpr makes the argument complex first."""
-    data = {"b": np.array([True, False])}
-    for expression, numpy_dtype, numexpr_dtype in (
-        ("conj(b)", "int8", "complex128"),
-        ("real(b)", "bool", "float64"),
-        ("imag(b)", "bool", "float64"),
-    ):
-        assert numpy_engine(expression, data).dtype == numpy_dtype
-        assert numexpr_engine(expression, data).dtype == numexpr_dtype
-
-
-def test_complex_numbers_are_ordered_only_by_numpy():
-    """A documented difference: lexicographic, as NumPy orders them, where
-    NumExpr has no ordering of complex numbers; min and max are NumPy's in
-    both engines."""
-    data = {"z": np.array([1 + 2j, 1 + 1j])}
-    np.testing.assert_array_equal(
-        numpy_engine("z > complex(1, 1.5)", data), [True, False]
-    )
-    with pytest.raises(NotImplementedError):
-        numexpr_engine("z > complex(1, 1.5)", data)
-    for engine in _evaluation.ENGINES:
-        assert formulate.evaluate("min(z)", data, engine=engine) == 1 + 1j
-        assert formulate.evaluate("max(z)", data, engine=engine) == 1 + 2j
-
-
-def test_complex_is_complex128():
-    data = {"x": np.ones(2, dtype=np.float32)}
-    for engine in _evaluation.ENGINES:
-        assert formulate.evaluate("complex(x, x)", data, engine=engine).dtype == (
-            np.complex128
-        )
-
-
-def test_division_of_integers_is_true_division():
-    np.testing.assert_array_equal(numpy_engine("n / 3"), N / 3)
+def test_python_engine_division_of_integers_is_true_division():
+    np.testing.assert_array_equal(python_engine("n / 3"), N / 3)
 
 
 def test_logical_operators_are_logical_on_integers():
     """ROOT's `!` and `&&` on integers, which NumPy's `~` and `&` get wrong."""
-    np.testing.assert_array_equal(numpy_engine("!n", syntax="root"), N == 0)
+    np.testing.assert_array_equal(python_engine("!n", syntax="root"), N == 0)
     np.testing.assert_array_equal(
-        numpy_engine("n && 2", syntax="root"), np.ones(4, dtype=bool)
+        python_engine("n && 2", syntax="root"), np.ones(4, dtype=bool)
     )
 
 
-def test_scalar_result_is_a_zero_dimensional_array():
-    result = formulate.evaluate("1 + 2")
-    assert isinstance(result, np.ndarray)
-    assert result.shape == ()
-    assert result == 3
-    assert isinstance(numpy_engine("sum(x)"), np.ndarray)
-
-
-def test_lists_are_converted_to_arrays():
-    """Otherwise `+` would concatenate them."""
-    np.testing.assert_array_equal(
-        formulate.evaluate("a + b", {"a": [1, 2], "b": [3, 4]}), [4, 6]
-    )
+# --- Python engine: native containers and untouched values ---
 
 
 class Wrapped(np.lib.mixins.NDArrayOperatorsMixin):
@@ -830,23 +599,81 @@ class Wrapped(np.lib.mixins.NDArrayOperatorsMixin):
         return Wrapped(getattr(ufunc, method)(*unwrapped, **kwargs))
 
 
-@pytest.mark.parametrize("engine", _evaluation.ENGINES)
-def test_arrays_of_other_libraries_become_numpy_arrays(engine):
+def test_python_engine_returns_bare_variable_untouched():
+    """No widening, no np.asarray stripping."""
+    u32 = np.array([0, 1, 3], dtype=np.uint32)
+    i8 = np.array([1, 2], dtype=np.int8)
+    wrapped = Wrapped(X)
+    raw_list = [1, 2, 3]
+    for value in (u32, i8, V, wrapped, raw_list, math.sqrt):
+        result = python_engine("x", {"x": value})
+        assert result is value
+
+
+def test_python_engine_preserves_custom_array_containers():
+    data = {"x": Wrapped(X), "n": Wrapped(N)}
+    result = python_engine("x + n", data)
+    assert isinstance(result, Wrapped)
+    np.testing.assert_array_equal(result.values, X + N)
+    reduced = python_engine("sum(x)", data)
+    assert isinstance(reduced, Wrapped)
+    np.testing.assert_array_equal(reduced.values, X.sum())
+
+
+def test_python_engine_preserves_pandas_series_and_index():
+    pd = pytest.importorskip("pandas")
+    index = [10, 20, 30, 40]
+    frame = pd.DataFrame({"x": X, "n": N}, index=index)
+    result = python_engine("x + n", frame)
+    assert isinstance(result, pd.Series)
+    assert list(result.index) == index
+    np.testing.assert_array_equal(result.to_numpy(), X + N)
+    bare = python_engine("x", frame)
+    assert isinstance(bare, pd.Series)
+    assert list(bare.index) == index
+
+
+def test_python_engine_accepts_numpy_object_arrays():
+    """uproot's library='np' for a jagged branch: an array of arrays."""
+    pt = np.empty(2, dtype=object)
+    pt[0] = np.array([1.0, 2.0])
+    pt[1] = np.array([3.0, 4.0, 5.0])
+    assert python_engine("pt", {"pt": pt}) is pt
+    doubled = python_engine("pt * 2", {"pt": pt})
+    assert doubled.dtype == object
+    np.testing.assert_array_equal(doubled[0], [2.0, 4.0])
+    np.testing.assert_array_equal(doubled[1], [6.0, 8.0, 10.0])
+
+
+def test_python_engine_allows_callable_values_in_variables():
+    fn = math.sin
+    assert python_engine("f", {"f": fn}) is fn
+
+
+def test_numexpr_engine_converts_other_containers_to_numpy():
     data = {"x": Wrapped(X), "n": Wrapped(N)}
     for expression, expected in (("x + n", X + N), ("sum(x)", X.sum())):
-        result = formulate.evaluate(expression, data, engine=engine)
+        result = numexpr_engine(expression, data)
         assert type(result) is np.ndarray
         np.testing.assert_array_equal(result, expected)
 
 
-@pytest.mark.parametrize("engine", _evaluation.ENGINES)
-def test_a_dataframe_supplies_its_columns_as_numpy_arrays(engine):
+def test_numexpr_engine_dataframe_supplies_numpy_arrays():
     pd = pytest.importorskip("pandas")
     frame = pd.DataFrame({"x": X, "n": N}, index=[10, 20, 30, 40])
     for expression, expected in (("x + n", X + N), ("sum(x)", X.sum())):
-        result = formulate.evaluate(expression, frame, engine=engine)
+        result = numexpr_engine(expression, frame)
         assert type(result) is np.ndarray
         np.testing.assert_array_equal(result, expected)
+
+
+def test_numexpr_engine_refuses_object_arrays():
+    """NumExpr cannot compute on object arrays."""
+    pt = np.empty(2, dtype=object)
+    pt[0] = np.array([1.0, 2.0])
+    pt[1] = np.array([3.0, 4.0])
+    with pytest.raises(TypeError, match="library='ak'"):
+        numexpr_engine("Sum$(pt)", {"pt": pt}, syntax="root")
 
 
 def test_any_mapping_like_object_supplies_variables():
@@ -857,21 +684,224 @@ def test_any_mapping_like_object_supplies_variables():
     np.testing.assert_array_equal(formulate.evaluate("x + 1", Columns()), X + 1)
 
 
+# --- NumExpr engine: NumExpr typing behavior ---
+
+WIDENED = {
+    "int8": "int32",
+    "int16": "int32",
+    "uint8": "int32",
+    "uint16": "int32",
+    "uint32": "int64",
+    "uint64": "int64",
+    "float16": "float32",
+    "complex64": "complex128",
+}
+TYPED = np.array([0, 1, 3, 7])
+
+
+@pytest.mark.parametrize("dtype", sorted(WIDENED))
+def test_numexpr_engine_widens_inputs(dtype):
+    result = numexpr_engine("x", {"x": TYPED.astype(dtype)})
+    assert result.dtype == WIDENED[dtype]
+
+
+def test_numexpr_engine_unsigned_integers_do_not_wrap():
+    n_jet = np.array([0, 1, 3], dtype=np.uint32)
+    result = numexpr_engine("nJet - 1", {"nJet": n_jet})
+    assert result.tolist() == [-1, 0, 2]
+    assert result.dtype == np.int64
+
+
+def test_numexpr_engine_small_integers_do_not_overflow():
+    x = np.array([200, 10], dtype=np.uint8)
+    for expression, expected in (("x * 2", [400, 20]), ("x + x", [400, 20])):
+        result = numexpr_engine(expression, {"x": x})
+        assert result.tolist() == expected
+    result = numexpr_engine("-x", {"x": x})
+    assert result.tolist() == [-200, -10]
+
+
+def test_numexpr_engine_floating_functions_and_literals():
+    small = {"x": np.array([12], dtype=np.int8), "y": np.array([4], dtype=np.int16)}
+    assert numexpr_engine("exp(x)", small).dtype == np.float64
+    assert numexpr_engine("sqrt(y)", small).dtype == np.float64
+    assert numexpr_engine("abs(-y)", small).dtype == np.float64
+    assert numexpr_engine("sqrt(b)", {"b": np.array([True, False])}).dtype == np.float32
+
+    data = {"n": np.array([1, 2], dtype=np.int32), "f": np.ones(2, dtype=np.float32)}
+    result = numexpr_engine("n + 3000000000", data)
+    assert result.tolist() == [3000000001, 3000000002]
+    assert result.dtype == np.int64
+    assert numexpr_engine("f * 0.5", data).dtype == np.float64
+    assert numexpr_engine("f * pi", data).dtype == np.float64
+    assert numexpr_engine("f * 2", data).dtype == np.float32
+    assert numexpr_engine("n * 2", data).dtype == np.int32
+    assert numexpr_engine("complex(f, f)", data).dtype == np.complex128
+    assert numexpr_engine("where(n > 1, 1, 0)", data).dtype == np.int32
+
+
+@pytest.mark.parametrize("dtype", sorted(WIDENED))
+@pytest.mark.parametrize("jagged", [False, True], ids=["flat", "jagged"])
+def test_numexpr_engine_widens_awkward_inputs(dtype, jagged):
+    """awkward's NumExpr wrapper casts 'safe' unless told otherwise, which
+    refuses the uint64 that plain NumExpr reads as an int64."""
+    values = TYPED.astype(dtype)
+    x = ak.unflatten(values, [2, 0, 2]) if jagged else ak.Array(values)
+    result = numexpr_engine("x + 1", {"x": x})
+    assert ak.to_list(ak.flatten(result, axis=None)) == [1, 2, 4, 8]
+    assert _awkward_dtype(result) == WIDENED[dtype]
+
+
+def test_numexpr_engine_awkward_empty_is_float64():
+    result = numexpr_engine("where(x > 1, x, 0)", {"x": ak.Array([])})
+    assert str(ak.type(result)) == "0 * float64"
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "9223372036854775807 + 1",
+        "4611686018427387904 * 4",
+    ],
+)
+def test_numexpr_engine_literals_that_leave_int64_raise(expression):
+    with pytest.raises(OverflowError):
+        numexpr_engine(expression)
+
+
+def test_documented_engine_differences():
+    """Differences between Python/NumPy and NumExpr documented in issues.rst."""
+    data = {"n": np.array([2**24 + 1], dtype=np.int32), "f": np.ones(1, np.float32)}
+    assert python_engine("n * f", data).dtype == np.float64
+    assert numexpr_engine("n * f", data).dtype == np.float32
+
+    z = {"z": np.array([3 + 4j])}
+    assert python_engine("abs(z)", z).tolist() == [5.0]
+    assert numexpr_engine("abs(z)", z).tolist() == [5 + 0j]
+
+    b = {"b": np.array([True, False])}
+    for expression, python_dtype, numexpr_dtype in (
+        ("conj(b)", "int8", "complex128"),
+        ("real(b)", "bool", "float64"),
+        ("imag(b)", "bool", "float64"),
+    ):
+        assert python_engine(expression, b).dtype == python_dtype
+        assert numexpr_engine(expression, b).dtype == numexpr_dtype
+
+    z2 = {"z": np.array([1 + 2j, 1 + 1j])}
+    np.testing.assert_array_equal(
+        python_engine("z > complex(1, 1.5)", z2), [True, False]
+    )
+    with pytest.raises(NotImplementedError):
+        numexpr_engine("z > complex(1, 1.5)", z2)
+    for engine in _evaluation.ENGINES:
+        assert formulate.evaluate("min(z)", z2, engine=engine) == 1 + 1j
+        assert formulate.evaluate("max(z)", z2, engine=engine) == 1 + 2j
+
+
+# --- D9: The Mapping contract on variables ---
+
+
+class _StrictVariables(Mapping):
+    """Records every __getitem__ and __contains__ call, and fails on
+    __iter__, __len__, or any unexpected key."""
+
+    def __init__(self, data, allowed_getitem, allowed_contains=()):
+        self._data = data
+        self._allowed_getitem = set(allowed_getitem)
+        self._allowed_contains = set(allowed_contains)
+        self.getitem_calls = []
+        self.contains_calls = []
+
+    def __getitem__(self, key):
+        self.getitem_calls.append(key)
+        assert key in self._allowed_getitem, f"unexpected __getitem__({key!r})"
+        return self._data[key]
+
+    def __contains__(self, key):
+        self.contains_calls.append(key)
+        assert key in self._allowed_contains, f"unexpected __contains__({key!r})"
+        return key in self._data
+
+    def __iter__(self):
+        msg = "evaluate() must not iterate over variables"
+        raise AssertionError(msg)
+
+    def __len__(self):
+        msg = "evaluate() must not call len() on variables"
+        raise AssertionError(msg)
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+def test_variables_contract_reads_only_needed_keys(engine):
+    variables = _StrictVariables(
+        {"x": X, "y": Y, "unused": N},
+        allowed_getitem={"x", "y"},
+    )
+    np.testing.assert_allclose(
+        formulate.evaluate("x + y", variables, engine=engine), X + Y
+    )
+    assert variables.getitem_calls == ["x", "y"]
+    assert variables.contains_calls == []
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+def test_variables_contract_checks_bare_constants_with_contains_only(engine):
+    variables = _StrictVariables(
+        {"x": X, "unused": N},
+        allowed_getitem={"x"},
+        allowed_contains={"pi"},
+    )
+    np.testing.assert_allclose(
+        formulate.evaluate("pi * x", variables, engine=engine), np.pi * X
+    )
+    assert variables.getitem_calls == ["x"]
+    assert variables.contains_calls == ["pi"]
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+def test_variables_contract_does_not_check_explicit_constants(engine):
+    variables = _StrictVariables(
+        {"x": X, "pi": N, "unused": N},
+        allowed_getitem={"x"},
+    )
+    np.testing.assert_allclose(
+        formulate.evaluate("TMath::Pi() * x", variables, syntax="root", engine=engine),
+        np.pi * X,
+    )
+    assert variables.getitem_calls == ["x"]
+    assert variables.contains_calls == []
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+def test_variables_contract_dotted_lookup(engine):
+    variables = _StrictVariables(
+        {"x": X, "a": {"b": Y}, "unused": N},
+        allowed_getitem={"a.b", "a", "x"},
+    )
+    np.testing.assert_allclose(
+        formulate.evaluate("x + a.b", variables, engine=engine), X + Y
+    )
+    assert variables.getitem_calls == ["x", "a.b", "a"]
+    assert variables.contains_calls == []
+
+
 # --- ROOT's multiple outputs ---
 
 
 def test_colon_gives_a_flat_tuple():
-    result = numpy_engine("x:y:x+y", syntax="root")
+    result = python_engine("x:y:x+y", syntax="root")
     assert isinstance(result, tuple)
     assert len(result) == 3
     for got, expected in zip(result, (X, Y, X + Y), strict=True):
         np.testing.assert_array_equal(got, expected)
 
 
-def test_colon_converts_each_output():
+def test_colon_keeps_each_output_native():
     first, second = formulate.evaluate("1:x", {"x": X}, syntax="root")
-    assert isinstance(first, np.ndarray)
-    np.testing.assert_array_equal(second, X)
+    assert first == 1
+    assert type(first) is int
+    assert second is X
 
 
 # --- Per-entry semantics on rectangular arrays ---
@@ -881,9 +911,9 @@ M = np.arange(6.0).reshape(3, 2)
 
 def test_length_counts_per_entry():
     np.testing.assert_array_equal(
-        numpy_engine("Length$(m)", {"m": M}, "root"), [2, 2, 2]
+        python_engine("Length$(m)", {"m": M}, "root"), [2, 2, 2]
     )
-    assert numpy_engine("Length$(x)", syntax="root") == len(X)
+    assert python_engine("Length$(x)", syntax="root") == len(X)
 
 
 def test_length_of_a_scalar_is_an_error():
@@ -892,16 +922,16 @@ def test_length_of_a_scalar_is_an_error():
 
 
 def test_indexing_selects_within_each_entry():
-    np.testing.assert_array_equal(numpy_engine("m[1]", {"m": M}, "root"), M[:, 1])
+    np.testing.assert_array_equal(python_engine("m[1]", {"m": M}, "root"), M[:, 1])
     cube = np.arange(24.0).reshape(2, 3, 4)
     np.testing.assert_array_equal(
-        numpy_engine("c[2][3]", {"c": cube}, "root"), cube[:, 2, 3]
+        python_engine("c[2][3]", {"c": cube}, "root"), cube[:, 2, 3]
     )
 
 
 def test_indexing_past_the_end_raises():
     with pytest.raises(IndexError):
-        numpy_engine("m[2]", {"m": M}, "root")
+        python_engine("m[2]", {"m": M}, "root")
 
 
 @pytest.mark.parametrize(
@@ -921,17 +951,17 @@ def test_only_literal_indices_are_supported(index, written):
     """The index is named as written in ROOT, not in the AST's canonical form."""
     expected = (
         "Only non-negative integer literals can be used as indices in the "
-        f"NumPy engine, not {written}."
+        f"Python engine, not {written}."
     )
     with pytest.raises(ValueError, match=f"^{re.escape(expected)}$"):
-        numpy_engine(f"m[{index}]", {"m": M, "n": N}, "root")
+        python_engine(f"m[{index}]", {"m": M, "n": N}, "root")
 
 
 def test_negative_indices_say_they_are_unsupported():
     with pytest.raises(
         ValueError, match=r"not -1; negative indices are not supported\.$"
     ):
-        numpy_engine("m[-1]", {"m": M}, "root")
+        python_engine("m[-1]", {"m": M}, "root")
 
 
 def test_negative_literal_indices_are_rejected():
@@ -962,7 +992,7 @@ def test_indexing_without_an_axis_to_index_says_why(expression, variables, ndim)
     past the array's depth.
     """
     with pytest.raises(IndexError, match=f"has {ndim}\\. The first axis") as info:
-        numpy_engine(expression, variables, "root")
+        python_engine(expression, variables, "root")
     message = str(info.value)
     assert message.startswith(f"Cannot compute {expression}, since ")
     count = expression.count("[")
@@ -975,12 +1005,12 @@ def test_indexing_entries_of_different_depths_says_why():
         IndexError,
         match=r"^Cannot compute u\[0\], since the entries of u have different depths",
     ):
-        numpy_engine("u[0]", {"u": ak.Array([[1, 2], 3, [4]])}, "root")
+        python_engine("u[0]", {"u": ak.Array([[1, 2], 3, [4]])}, "root")
 
 
 def test_indexing_a_jagged_array_past_the_end_is_still_missing():
     """The dimension check does not turn a short entry into an error."""
-    assert numpy_engine("v[2]", {"v": V}, "root").to_list() == [3.0, None, None]
+    assert python_engine("v[2]", {"v": V}, "root").to_list() == [3.0, None, None]
 
 
 # --- Jagged semantics, as measured in ROOT ---
@@ -1001,7 +1031,7 @@ JAGGED_CASES = [
 
 @pytest.mark.parametrize(("expression", "expected"), JAGGED_CASES)
 def test_jagged_arrays_follow_root(expression, expected):
-    result = numpy_engine(expression, {"v": V, "s": S}, "root")
+    result = python_engine(expression, {"v": V, "s": S}, "root")
     assert isinstance(result, ak.Array)
     assert result.to_list() == expected
 
@@ -1023,7 +1053,7 @@ def test_numexpr_engine_handles_jagged_arrays(expression, syntax):
     data = {"v": V, "s": S}
     result = formulate.evaluate(expression, data, syntax=syntax, engine="numexpr")
     assert isinstance(result, ak.Array)
-    assert result.to_list() == numpy_engine(expression, data, syntax).to_list()
+    assert result.to_list() == python_engine(expression, data, syntax).to_list()
 
 
 def test_numexpr_engine_keeps_missing_values():
@@ -1063,15 +1093,15 @@ NESTED_CASES = [
 
 @pytest.mark.parametrize(("expression", "expected"), NESTED_CASES)
 def test_reductions_of_nested_entries_reduce_all_of_them(expression, expected):
-    result = numpy_engine(expression, {"w": NESTED}, "root")
+    result = python_engine(expression, {"w": NESTED}, "root")
     assert result.to_list() == expected
 
 
 def test_reductions_of_nested_entries_keep_missing_entries_and_dtype():
     nested = ak.values_astype(ak.Array([[[1, 2], [None]], None, [[]]]), np.float32)
-    assert numpy_engine("Min$(w)", {"w": nested}, "root").to_list() == [1, None, 0]
-    assert numpy_engine("Length$(w)", {"w": nested}, "root").to_list() == [3, None, 0]
-    result = numpy_engine("Sum$(w)", {"w": nested}, "root")
+    assert python_engine("Min$(w)", {"w": nested}, "root").to_list() == [1, None, 0]
+    assert python_engine("Length$(w)", {"w": nested}, "root").to_list() == [3, None, 0]
+    result = python_engine("Sum$(w)", {"w": nested}, "root")
     assert str(ak.type(result)) == "3 * ?float32"
 
 
@@ -1082,19 +1112,19 @@ def test_reductions_of_fixed_size_entries_reduce_all_of_them():
     for function in ("Sum$", "Min$", "Max$"):
         reduce = {"Sum$": np.sum, "Min$": np.min, "Max$": np.max}[function]
         np.testing.assert_array_equal(
-            numpy_engine(f"{function}(c)", data, "root"), reduce(cube, axis=(1, 2))
+            python_engine(f"{function}(c)", data, "root"), reduce(cube, axis=(1, 2))
         )
-    np.testing.assert_array_equal(numpy_engine("Length$(c)", data, "root"), [6] * 4)
+    np.testing.assert_array_equal(python_engine("Length$(c)", data, "root"), [6] * 4)
     empty = {"c": np.zeros((3, 0, 2), dtype=np.float32)}
-    result = numpy_engine("Min$(c)", empty, "root")
+    result = python_engine("Min$(c)", empty, "root")
     assert result.tolist() == [0.0] * 3
     assert result.dtype == np.float32
-    np.testing.assert_array_equal(numpy_engine("Length$(c)", empty, "root"), [0] * 3)
+    np.testing.assert_array_equal(python_engine("Length$(c)", empty, "root"), [0] * 3)
 
 
 def test_jagged_indexing_two_levels_deep():
     nested = ak.Array([[[1.0, 2.0], [3.0]], [[4.0]], []])
-    result = numpy_engine("w[0][1]", {"w": nested}, "root")
+    result = python_engine("w[0][1]", {"w": nested}, "root")
     assert result.to_list() == [2.0, None, None]
 
 
@@ -1120,17 +1150,17 @@ def test_variables_are_required_when_the_expression_has_any():
 
 
 def test_unsupported_function_names_the_engine():
-    with pytest.raises(ValueError, match='"erf" is not supported in the NumPy engine'):
-        numpy_engine("TMath::Erf(x)", syntax="root")
+    with pytest.raises(ValueError, match='"erf" is not supported in the Python engine'):
+        python_engine("TMath::Erf(x)", syntax="root")
 
 
 def test_unsupported_construct_is_found_before_any_computation(monkeypatch):
     """The whole tree is checked first, so nothing is computed for nothing."""
     calls = []
-    operators, _, _ = _evaluation._numpy_tables()
-    monkeypatch.setitem(operators, "add", lambda *args: calls.append(args))
+    _, root_operators, _, _ = _evaluation._python_tables()
+    monkeypatch.setitem(root_operators, "add", lambda *args: calls.append(args))
     with pytest.raises(ValueError, match="not supported"):
-        numpy_engine("(x + y) * TMath::Erf(x)", syntax="root")
+        python_engine("(x + y) * TMath::Erf(x)", syntax="root")
     assert calls == []
 
 
@@ -1264,13 +1294,13 @@ def test_extras_return_the_module(package):
     assert getattr(extras, package)() is sys.modules[package]
 
 
-def test_numexpr_function_table_is_covered_by_the_numpy_engine():
-    """What the NumExpr engine can run, the NumPy engine can too, but `contains`."""
-    _, functions, _ = _evaluation._numpy_tables()
+def test_numexpr_function_table_is_covered_by_the_python_engine():
+    """What the NumExpr engine can run, the Python engine can too, but `contains`."""
+    _, _, functions, _ = _evaluation._python_tables()
     assert set(NUMEXPR_FUNCTIONS) - set(functions) == {"contains"}
 
 
-# --- Edge cases ---
+# --- Warnings and edge cases ---
 
 
 @pytest.mark.parametrize("variables", [[1, 2], 42], ids=["list", "int"])
@@ -1279,19 +1309,34 @@ def test_variables_of_the_wrong_type_are_not_reported_as_missing(variables):
         formulate.evaluate("x + 1", variables)
 
 
-def test_guarded_division_and_log_do_not_warn():
-    """Both branches of `where` are computed, as NumPy is eager; the suite runs
-    with warnings as errors, so a warning here fails the test."""
+def test_python_engine_does_not_suppress_numpy_warnings():
+    """Division by zero and invalid operations emit NumPy's native
+    RuntimeWarning in the Python engine."""
+    x = np.array([0.0, 2.0, -1.0])
+    with pytest.warns(RuntimeWarning, match="divide by zero"):
+        result = python_engine("1 / x", {"x": x})
+    assert np.isinf(result[0])
+
+    with pytest.warns(RuntimeWarning, match="invalid value"):
+        result = python_engine("0 / x", {"x": x})
+    assert np.isnan(result[0])
+
+    with pytest.warns(RuntimeWarning, match="divide by zero"):
+        result = python_engine("where(x > 0, 1 / x, 0)", {"x": x})
+    np.testing.assert_array_equal(result, [0.0, 0.5, 0.0])
+
+    with pytest.warns(RuntimeWarning, match="divide by zero"):
+        jagged = python_engine("1 / v", {"v": ak.Array([[0.0, 2.0], []])})
+    assert jagged.to_list() == [[math.inf, 0.5], []]
+
+
+def test_numexpr_engine_division_by_zero_does_not_warn():
     x = np.array([0.0, 2.0, -1.0])
     np.testing.assert_array_equal(
-        formulate.evaluate("where(x > 0, 1 / x, 0)", {"x": x}), [0.0, 0.5, 0.0]
+        numexpr_engine("where(x > 0, 1 / x, 0)", {"x": x}), [0.0, 0.5, 0.0]
     )
-    np.testing.assert_array_equal(
-        formulate.evaluate("where(x > 0, log(x), 0)", {"x": x}), [0.0, np.log(2), 0.0]
-    )
-    result = formulate.evaluate("1 / x", {"x": x})
-    assert np.isinf(result[0])
-    assert np.isnan(formulate.evaluate("0 / x", {"x": x})[0])
+    assert np.isinf(numexpr_engine("1 / x", {"x": x})[0])
+    assert np.isnan(numexpr_engine("0 / x", {"x": x})[0])
 
 
 def test_overflow_still_follows_numpy_settings():
@@ -1299,21 +1344,16 @@ def test_overflow_still_follows_numpy_settings():
         formulate.evaluate("x * 1e308", {"x": np.array([10.0])})
 
 
-def test_jagged_division_by_zero_does_not_warn():
-    result = formulate.evaluate("1 / v", {"v": ak.Array([[0.0, 2.0], []])})
-    assert result.to_list() == [[math.inf, 0.5], []]
-
-
 # --- Function arity ---
 
 
-def numpy_engine_functions():
-    _, functions, _ = _evaluation._numpy_tables()
+def python_engine_functions():
+    _, _, functions, _ = _evaluation._python_tables()
     return set(functions)
 
 
 def test_arity_table_covers_every_function_an_engine_runs():
-    assert set(ARITIES) == numpy_engine_functions() | set(NUMEXPR_FUNCTIONS)
+    assert set(ARITIES) == python_engine_functions() | set(NUMEXPR_FUNCTIONS)
 
 
 def call(function, count):
@@ -1325,16 +1365,22 @@ def call(function, count):
 
 
 ARITY_DATA = {"x": X + 4, "c": X > 0}
+UNIT_DOMAIN = {"arccos", "arcsin", "arctanh"}
 
 
-@pytest.mark.parametrize("function", sorted(numpy_engine_functions()))
-def test_arity_table_matches_the_numpy_engine(function):
+@pytest.mark.parametrize("function", sorted(python_engine_functions()))
+def test_arity_table_matches_the_python_engine(function):
     """Every function runs with the count the table gives, and no other."""
     expected = ARITIES[function]
-    call(function, expected).evaluate(ARITY_DATA)
+    data = (
+        {"x": np.array([0.25, 0.5]), "c": np.array([True, False])}
+        if function in UNIT_DOMAIN
+        else ARITY_DATA
+    )
+    call(function, expected).evaluate(data)
     for count in (expected - 1, expected + 1):
         with pytest.raises(ValueError, match=rf"takes {expected} argument"):
-            call(function, count).evaluate(ARITY_DATA)
+            call(function, count).evaluate(data)
 
 
 @pytest.mark.parametrize(
@@ -1366,17 +1412,17 @@ def test_an_extra_argument_does_not_overwrite_an_array(engine):
 
 def test_arity_errors_use_the_spelling_the_user_wrote():
     with pytest.raises(ValueError, match='"TMath::Min" takes 2 arguments, not 1'):
-        numpy_engine("TMath::Min(x)", syntax="root")
+        python_engine("TMath::Min(x)", syntax="root")
     with pytest.raises(ValueError, match='"where" takes 3 arguments, not 1'):
-        numpy_engine("where(x > 2)")
+        python_engine("where(x > 2)")
 
 
 def test_arity_is_checked_before_any_computation(monkeypatch):
     calls = []
-    operators, _, _ = _evaluation._numpy_tables()
+    operators, _, _, _ = _evaluation._python_tables()
     monkeypatch.setitem(operators, "add", lambda *args: calls.append(args))
     with pytest.raises(ValueError, match="takes 1 argument"):
-        numpy_engine("(x + y) * sum(x, y)")
+        python_engine("(x + y) * sum(x, y)")
     assert calls == []
 
 
@@ -1496,19 +1542,6 @@ def test_evaluating_expression_parsed_with_variables_allows_constant_names(engin
     )
 
 
-# --- Object arrays ---
-
-
-@pytest.mark.parametrize("engine", _evaluation.ENGINES)
-def test_object_arrays_are_refused(engine):
-    """uproot's library="np" for a jagged branch: an array of arrays."""
-    pt = np.empty(2, dtype=object)
-    pt[0] = np.array([1.0, 2.0])
-    pt[1] = np.array([3.0, 4.0])
-    with pytest.raises(TypeError, match="library='ak'"):
-        formulate.evaluate("Sum$(pt)", {"pt": pt}, syntax="root", engine=engine)
-
-
 # --- The NumExpr engine's limits ---
 
 
@@ -1516,7 +1549,7 @@ def test_object_arrays_are_refused(engine):
     "expression", ["sum(x) + 1", "1 + sum(x)", "sum(sum(x))", "where(x > 0, max(x), 0)"]
 )
 def test_numexpr_engine_reduces_only_at_the_root(expression):
-    with pytest.raises(ValueError, match=r"outermost operation.*engine='numpy'"):
+    with pytest.raises(ValueError, match=r"outermost operation.*engine='python'"):
         numexpr_engine(expression)
 
 
@@ -1525,14 +1558,14 @@ def test_numexpr_engine_does_not_blame_a_variable_outside_the_reduction():
     with pytest.raises(ValueError, match="outermost") as info:
         numexpr_engine("sum(x) + y", data)
     assert "'y'" not in str(info.value)
-    np.testing.assert_array_equal(numpy_engine("sum(x) + y", data), X.sum() + 1)
+    np.testing.assert_array_equal(python_engine("sum(x) + y", data), X.sum() + 1)
 
 
 def test_numexpr_engine_explains_a_too_deeply_nested_expression():
     expression = " + ".join(["x"] * 250)
-    with pytest.raises(ValueError, match=r"nested parentheses.*engine='numpy'"):
+    with pytest.raises(ValueError, match=r"nested parentheses.*engine='python'"):
         numexpr_engine(expression)
-    np.testing.assert_array_equal(numpy_engine(expression), X * 250)
+    np.testing.assert_array_equal(python_engine(expression), X * 250)
 
 
 def test_numexpr_engine_reports_other_missing_operations_as_they_are():
@@ -1540,12 +1573,12 @@ def test_numexpr_engine_reports_other_missing_operations_as_they_are():
         numexpr_engine("~x")
 
 
-# --- Booleans in arithmetic ---
+# --- Booleans in arithmetic (D1) ---
 
 A = np.array([0.0, 2.0, 3.0])
 B = np.array([2.0, 0.0, 3.0])
 
-BOOLEAN_ARITHMETIC = [
+ROOT_BOOLEAN_ARITHMETIC = [
     ("(a > 1) + (b > 1)", [1, 1, 2]),
     ("(a > 1) + (b > 1) == 2", [False, False, True]),
     ("(a > 1) - (b > 1)", [-1, 1, 0]),
@@ -1554,29 +1587,50 @@ BOOLEAN_ARITHMETIC = [
     ("(a > 1) % 2", [0, 1, 1]),
     ("-(a > 1)", [0, -1, -1]),
     ("+(a > 1)", [0, 1, 1]),
+    ("(a > 1) ^ (b > 1)", [0, 1, 1]),
     ("true + true", 2),
 ]
 
 
-@pytest.mark.parametrize(("expression", "expected"), BOOLEAN_ARITHMETIC)
-def test_booleans_count_as_numbers_in_arithmetic(expression, expected):
-    """As in ROOT, where a passed cut is 1."""
+@pytest.mark.parametrize(("expression", "expected"), ROOT_BOOLEAN_ARITHMETIC)
+def test_root_syntax_booleans_count_as_numbers_in_arithmetic(expression, expected):
+    """In ROOT syntax, booleans convert to integers in arithmetic so
+    `(a > 1) + (b > 1)` counts passed cuts."""
     result = formulate.evaluate(expression, {"a": A, "b": B}, syntax="root")
     np.testing.assert_array_equal(result, expected)
-    assert result.dtype.kind != "b" or "==" in expression
+    if isinstance(result, np.ndarray):
+        assert result.dtype.kind != "b" or "==" in expression
+    else:
+        assert type(result) is int
 
 
-def test_booleans_count_as_numbers_in_awkward_arithmetic():
-    result = numpy_engine("(v > 2) + (v > 1)", {"v": V}, "root")
+def test_root_syntax_booleans_count_as_numbers_in_awkward_arithmetic():
+    result = python_engine("(v > 2) + (v > 1)", {"v": V}, "root")
     assert result.to_list() == [[0, 1, 2], [], [2, 2]]
-    assert numpy_engine("-(v > 2)", {"v": V}, "root").to_list() == [
+    assert python_engine("-(v > 2)", {"v": V}, "root").to_list() == [
         [0, 0, -1],
         [],
         [-1, -1],
     ]
 
 
+def test_numexpr_syntax_uses_native_numpy_boolean_arithmetic():
+    """In NumExpr syntax, the Python engine follows native NumPy semantics:
+    bool + bool is logical OR, and bool subtraction/negation raise TypeError."""
+    data = {"a": A, "b": B}
+    result = python_engine("(a > 1) + (b > 1)", data, syntax="numexpr")
+    assert result.dtype == bool
+    np.testing.assert_array_equal(result, [True, True, True])
+    with pytest.raises(TypeError):
+        python_engine("-(a > 1)", data, syntax="numexpr")
+    with pytest.raises(TypeError):
+        python_engine("(a > 1) - (b > 1)", data, syntax="numexpr")
+    jagged = python_engine("(v > 2) + (v > 1)", {"v": V}, syntax="numexpr")
+    assert jagged.to_list() == [[False, True, True], [], [True, True]]
+
+
 @pytest.mark.parametrize("engine", _evaluation.ENGINES)
+@pytest.mark.parametrize("syntax", ["numexpr", "root"])
 @pytest.mark.parametrize(
     ("expression", "expected"),
     [
@@ -1586,19 +1640,22 @@ def test_booleans_count_as_numbers_in_awkward_arithmetic():
         ("(pt > 20) / pt", [0.0, 1 / 30]),
     ],
 )
-def test_booleans_next_to_floats_keep_the_float_type(expression, expected, engine):
-    """A cut times a float32 branch stays float32, as in NumExpr and NumPy."""
+def test_booleans_next_to_floats_keep_the_float_type(
+    expression, expected, syntax, engine
+):
+    """A cut times a float32 branch stays float32 in both syntaxes and engines."""
     pt = np.array([10.0, 30.0], dtype=np.float32)
-    result = formulate.evaluate(expression, {"pt": pt}, engine=engine)
+    result = formulate.evaluate(expression, {"pt": pt}, syntax=syntax, engine=engine)
     assert result.dtype == np.float32
     np.testing.assert_allclose(result, expected, rtol=1e-6)
 
 
 def test_booleans_next_to_awkward_floats_keep_the_float_type():
     pt = ak.values_astype(ak.Array([[10.0, 30.0], []]), np.float32)
-    result = numpy_engine("(pt > 20) * pt", {"pt": pt}, "numexpr")
-    assert result.to_list() == [[0.0, 30.0], []]
-    assert str(result.type.content.content) == "float32"
+    for syntax in ("numexpr", "root"):
+        result = python_engine("(pt > 20) * pt", {"pt": pt}, syntax)
+        assert result.to_list() == [[0.0, 30.0], []]
+        assert str(result.type.content.content) == "float32"
 
 
 def test_logical_and_comparison_operators_keep_booleans():

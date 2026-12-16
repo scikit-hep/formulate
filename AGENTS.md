@@ -89,20 +89,22 @@ Pipeline, in order:
    spelling. A name absent from a backend's table is how "unsupported" is expressed — the
    serializer raises `ValueError` on the `None` lookup.
 5. **`_evaluation.py`** — the engines behind `evaluate`, built on the same nodes. The
-   `"numpy"` engine first calls every node's `_evaluator` over `ast.walk()`, which validates
-   the whole tree (support, `ARITIES`, index literals) before any array work, then `fold`s
-   with the builders, which only apply the operation. Its operator/function tables are built
-   lazily in `_numpy_tables` so importing formulate never imports NumPy. Both engines compute
-   in NumExpr's types: the NumPy engine converts its inputs first (`_widen`), types literals
-   as NumExpr does (`_literal`), and gives float64 for integers in the `FLOATING` functions;
-   `tests/test_evaluate.py` checks the engines agree on result dtypes. The `"numexpr"`
-   engine renders `to_numexpr()` and calls NumExpr (or `ak.numexpr.evaluate` for awkward
-   input). A reduction must be its outermost node: NumExpr computes only the argument, and
-   the NumPy engine's own reduction reduces it, so reductions never differ between the
-   engines. Engine-specific semantics
-   (booleans in arithmetic, empty `Min$`, per-entry reductions) and the places the engines
-   disagree are documented in `docs/guide/evaluation.rst` and `issues.rst`. `extras.py`
-   imports the optional NumPy/NumExpr dependencies with an install hint.
+   `"python"` engine (the default) first calls every node's `_evaluator` over `ast.walk()`,
+   which validates the whole tree (support, `ARITIES`, index literals) before any array work,
+   then `fold`s with the builders, which dispatch through Python's `operator` module and
+   NumPy ufuncs with native Python/NumPy typing (NEP 50 weak scalar typing, preserving pandas
+   `Series`, NumPy `object` arrays, and bare variables untouched). Its tables are built lazily
+   in `_python_tables` so importing formulate never imports NumPy. For ROOT-syntax arithmetic
+   (`UnaryOperator`/`BinaryOperator` with `_from_root=True`), boolean operands are converted
+   to `int` so `(a > 1) + (b > 1)` counts passed cuts. The `"numexpr"` engine renders
+   `to_numexpr()` and calls NumExpr (or `ak.numexpr.evaluate` for awkward input) with
+   NumExpr's own typing. A reduction must be its outermost node: NumExpr computes only the
+   argument, and the Python engine's own reduction reduces it, so reductions never differ
+   between the engines. Both engines only call `__contains__` and `__getitem__` on
+   `variables` for the names the expression needs. Engine-specific semantics (booleans in
+   arithmetic, empty `Min$`, per-entry reductions, typing differences) are documented in
+   `docs/guide/evaluation.rst` and `issues.rst`. `extras.py` imports the optional
+   NumPy/NumExpr dependencies with an install hint.
 
 Cutting across all of it, `_traversal.py` holds the single bottom-up walk stages 2, 3 and 5
 are built on. It is underscore-prefixed because unlike the modules above it names no part of

@@ -73,7 +73,7 @@ def _parse_root_uncached(exp: str, variables: Iterable[str] | None = None) -> AS
     except lark.LarkError as e:
         new_e = exceptions.debug_root(exp, e)
         raise new_e from e
-    return toast.toast(ptree, variables=variables)
+    return toast.toast(ptree, variables=variables, root_syntax=True)
 
 
 @functools.lru_cache(maxsize=256)
@@ -226,15 +226,18 @@ def evaluate(
     variables: Any = None,  # noqa: ANN401
     *,
     syntax: Literal["numexpr", "root"] = "numexpr",
-    engine: Literal["numpy", "numexpr"] = "numpy",
+    engine: Literal["python", "numexpr"] = "python",
 ) -> Any:  # noqa: ANN401
     """Compute an expression on arrays.
 
     The first axis of every array is the entries: ``Sum$``, ``Min$`` and the
     other reductions give one value per entry, as in ROOT, and ``arr[i]``
-    picks a position within every entry. With the ``"numpy"`` engine, the
-    operators mean the same thing whichever `syntax` the expression was written
-    in, and both engines compute in the types NumExpr computes in.
+    picks a position within every entry. The default ``"python"`` engine
+    dispatches through Python's :mod:`operator` module and NumPy ufuncs with
+    native Python/NumPy typing, preserving containers such as pandas
+    ``Series`` and NumPy object arrays. In ROOT syntax, arithmetic on
+    booleans converts them to integers so ``(a > 1) + (b > 1)`` counts passed
+    cuts. The ``"numexpr"`` engine uses NumExpr's own typing and rules.
     :doc:`/guide/evaluation` describes all of this, and :ref:`issues-engines`
     where the engines differ.
 
@@ -243,24 +246,30 @@ def evaluate(
         :func:`from_numexpr`.
     :param variables: what each variable in the expression is bound to:
         anything that can be indexed by name, such as a ``dict`` of arrays, an
-        awkward record array or a NumPy structured array. Lists are converted
-        to NumPy arrays. A dotted name such as ``jet.pt`` is looked up as one
-        key, or failing that as ``pt`` within ``jet``; see
-        :ref:`evaluation-variables`. Nothing is read from the calling scope,
-        so it may be omitted only when the expression has no
-        variables.
+        awkward record array, a NumPy structured array, or a lazy
+        :class:`~collections.abc.Mapping`. Formulate only calls
+        ``__contains__`` and ``__getitem__`` on `variables`, and only for the
+        variable names (and bare constant names) the expression actually
+        needs — it never iterates over `variables` or calls ``len()`` on it.
+        A dotted name such as ``jet.pt`` is looked up as one key, or failing
+        that as ``pt`` within ``jet``; see :ref:`evaluation-variables`.
+        Nothing is read from the calling scope, so it may be omitted only when
+        the expression has no variables.
     :param syntax: the language a string `expression` is written in,
         ``"numexpr"`` or ``"root"``. It matters: ``a^b`` is XOR in one and a
-        power in the other. Ignored when `expression` is already parsed.
-    :param engine: what computes the result. ``"numpy"`` applies NumPy
-        functions node by node, and supports the most. ``"numexpr"`` passes
-        the expression to NumExpr, which is faster on large flat arrays, but
-        accepts only what :meth:`AST.to_numexpr` can render, with a reduction
-        only as the outermost operation. Both work on NumPy and awkward
-        arrays, jagged ones included.
-    :returns: an array, or a tuple of arrays for ROOT's ``a:b``. A result
-        that would be a scalar is returned as a zero-dimensional NumPy array,
-        as NumExpr does.
+        power in the other, and ROOT syntax treats booleans as integers in
+        arithmetic. Ignored when `expression` is already parsed.
+    :param engine: what computes the result. ``"python"`` (the default)
+        dispatches through Python operators and NumPy ufuncs with native
+        Python/NumPy types and containers, and supports the most. ``"numexpr"``
+        passes the expression to NumExpr, which is faster on large flat arrays,
+        uses NumExpr's types, and accepts only what :meth:`AST.to_numexpr` can
+        render, with a reduction only as the outermost operation. Both work on
+        NumPy and awkward arrays, jagged ones included.
+    :returns: the computed value (an array, scalar, ``Series``, or a tuple for
+        ROOT's ``a:b``). A bare variable is returned untouched by the
+        ``"python"`` engine; the ``"numexpr"`` engine returns a
+        zero-dimensional NumPy array for scalar results.
     :raises ParseError: if a string `expression` is not valid `syntax`. If
         it is not valid NumExpr but is valid ROOT, such as ``a && b``, the
         message suggests ``syntax='root'``.
@@ -273,8 +282,9 @@ def evaluate(
         or ``arr`` has no axis to index besides the entries, as a 1-D array
         does. Past the end of an awkward entry, the value is missing instead.
     :raises TypeError: if an operation is not defined for the types it is
-        given, or a value is a NumPy array of Python objects, which is how
-        uproot's ``library="np"`` gives a jagged branch.
+        given, or, with the ``"numexpr"`` engine, a value is a NumPy array of
+        Python objects, which is how uproot's ``library="np"`` gives a jagged
+        branch.
     :raises NotImplementedError: with the ``"numexpr"`` engine, if NumExpr
         has no implementation of an operation for the types it is given.
     :raises ModuleNotFoundError: if the engine's library is not installed;

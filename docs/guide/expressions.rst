@@ -688,7 +688,7 @@ What can be evaluated
 :func:`formulate.evaluate` computes an expression rather than converting it
 (see :doc:`evaluation`). What it supports depends on the engine.
 
-The default ``"numpy"`` engine supports every operator above, indexing by a
+The default ``"python"`` engine supports every operator above, indexing by a
 non-negative integer literal, and:
 
 * every function with a Python spelling in the tables above, computed with that
