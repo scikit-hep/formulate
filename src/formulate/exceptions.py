@@ -71,6 +71,13 @@ def _build_parse_error(
     return ParseError(msg, error)
 
 
+_CONDITIONAL_RE = re.compile(r"\bif\b.*\belse\b", re.DOTALL)
+_STATEMENT_RE = re.compile(
+    r";|(?<![=!<>])=(?!=)|\b(?:import|from|def|class|return|pass|del|raise|assert|for|while|with|try|global|nonlocal|yield)\b"
+)
+_COMPARISON_RE = re.compile(r"<=|>=|==|!=|(?<!<)<(?![<=])|(?<!>)>(?![>=])")
+
+
 def debug_root(exp: str, error: lark.LarkError) -> ParseError:
     """Turn a lark failure on a ROOT expression into a :class:`ParseError`.
 
@@ -93,6 +100,12 @@ def debug_root(exp: str, error: lark.LarkError) -> ParseError:
             "allowed between whole expressions, not inside parentheses or "
             "function arguments."
         )
+    if "//" in exp:
+        suggestions.append("- ROOT does not support floor division '//'.")
+    if "<<" in exp or ">>" in exp:
+        suggestions.append("- ROOT does not support bit-shift operators ('<<', '>>').")
+    if _CONDITIONAL_RE.search(exp):
+        suggestions.append("- ROOT does not support Python 'if'/'else' expressions.")
     return _build_parse_error(exp, error, suggestions)
 
 
@@ -121,9 +134,63 @@ def debug_numexpr(
         suggestions.append("- Use '|' instead of '||' or 'or'.")
     if re.search(r"!(?!\=)", exp):
         suggestions.append("- Use '~' instead of '!'.")
+    if "//" in exp:
+        suggestions.append("- NumExpr does not support floor division '//'.")
+    if "<<" in exp or ">>" in exp:
+        suggestions.append(
+            "- NumExpr does not support bit-shift operators ('<<', '>>')."
+        )
+    if _CONDITIONAL_RE.search(exp):
+        suggestions.append(
+            "- NumExpr does not support 'if'/'else' expressions; "
+            "use 'where(c, a, b)' instead."
+        )
     if any(comp in exp for comp in ["<", ">", "==", "!="]):
         suggestions.append(
             "- Make sure you don't have chained comparisons "
             "(e.g., 'a < b < c'), as these are not supported."
+        )
+    return _build_parse_error(exp, error, suggestions)
+
+
+def debug_python(
+    exp: str, error: lark.LarkError, *, root_hint: str | None = None
+) -> ParseError:
+    """Turn a lark failure on a Python expression into a :class:`ParseError`.
+
+    Reports statements (and empty input) as expecting a single expression, and
+    suggests ``&``/``|``/``~``, ``(a < b) & (b < c)`` and ``where(c, a, b)``
+    for unsupported Python logical keywords, chained comparisons and
+    conditional expressions.
+
+    :param exp: the expression that failed to parse.
+    :param error: the error lark raised for it.
+    :param root_hint: how to read `exp` as ROOT instead, given only if it is
+        valid ROOT syntax; it is then the first suggestion.
+    """
+    suggestions = []
+    if root_hint is not None:
+        suggestions.append(
+            f"- This is valid ROOT syntax. If it was written for ROOT, {root_hint}."
+        )
+    if not exp.strip() or _STATEMENT_RE.search(exp):
+        suggestions.append(
+            "- Statements are not supported: expected a single expression."
+        )
+    if "&&" in exp or re.search(r"\band\b", exp):
+        suggestions.append("- Use '&' instead of '&&' or 'and'.")
+    if "||" in exp or re.search(r"\bor\b", exp):
+        suggestions.append("- Use '|' instead of '||' or 'or'.")
+    if re.search(r"!(?!=)|\bnot\b", exp):
+        suggestions.append("- Use '~' instead of '!' or 'not'.")
+    if _CONDITIONAL_RE.search(exp):
+        suggestions.append(
+            "- Conditional expressions ('a if c else b') are not supported; "
+            "use 'where(c, a, b)' instead."
+        )
+    if len(_COMPARISON_RE.findall(exp)) >= 2:
+        suggestions.append(
+            "- Chained comparisons (e.g., 'a < b < c') are not supported; "
+            "write '(a < b) & (b < c)' instead."
         )
     return _build_parse_error(exp, error, suggestions)

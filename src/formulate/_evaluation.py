@@ -40,8 +40,9 @@ REDUCTIONS = frozenset({"sum", "prod", "min", "max"})
 """Functions that reduce each entry of an array to one value."""
 
 _XOR_HINT = (
-    "'^' is XOR in NumExpr syntax, which is only defined for integers and "
-    "booleans; use '**' for powers, or pass syntax='root', where '^' is a power."
+    "'^' is XOR in Python and NumExpr syntax, which is only defined for "
+    "integers and booleans; use '**' for powers, or pass syntax='root', "
+    "where '^' is a power."
 )
 
 
@@ -382,7 +383,10 @@ def _python_tables() -> tuple[
         "sub": operator.sub,
         "mul": operator.mul,
         "div": operator.truediv,
+        "floordiv": operator.floordiv,
         "mod": operator.mod,
+        "lshift": operator.lshift,
+        "rshift": operator.rshift,
         "pow": operator.pow,
         "lt": operator.lt,
         "gt": operator.gt,

@@ -5,9 +5,14 @@ This page is the reference for what formulate accepts and what it produces: the
 operators of each language, the functions and constants it knows, and the
 handful of constructs it deliberately refuses.
 
-Three languages are involved. ROOT and NumExpr can each be both an input and an
-output; Python is output-only, and is rendered with NumPy function names, so it
-is meant to be evaluated somewhere ``numpy`` is imported as ``np``.
+Three languages are involved — Python, NumExpr, and ROOT — and all three can
+be both parsed (:func:`~formulate.from_python`, :func:`~formulate.from_numexpr`,
+:func:`~formulate.from_root`) and rendered (:meth:`~formulate.AST.AST.to_python`,
+:meth:`~formulate.AST.AST.to_numexpr`, :meth:`~formulate.AST.AST.to_root`).
+Python output is rendered with NumPy function names (``np.`` prefix), so it is
+meant to be evaluated somewhere ``numpy`` is imported as ``np``;
+:func:`~formulate.from_python` also accepts ``np.`` and ``numpy.`` prefixes so
+``to_python()`` output round-trips cleanly.
 What formulate can compute itself, with :func:`formulate.evaluate`, is listed
 under :ref:`expressions-evaluation`.
 
@@ -64,6 +69,10 @@ Arithmetic
      - ``x / y``
      - ``x / y``
      - ``x / y``
+   * - Floor division
+     - —
+     - —
+     - ``x // y``
    * - Power
      - ``x**y``, ``x^y``, ``TMath::Power(x, y)``
      - ``x**y``
@@ -92,8 +101,11 @@ Comparisons
 ``==``, ``!=``, ``>``, ``<``, ``>=`` and ``<=`` are spelled the same way in all
 three languages.
 
-NumExpr does not support chained comparisons, so ``a < b < c`` is rejected on
-input; write ``(a < b) & (b < c)``. ROOT accepts chains, because C++ does, but
+Python and NumExpr do not support chained comparisons, so ``a < b < c`` is
+rejected on input; write ``(a < b) & (b < c)``. Python's logical keywords
+(``and``, ``or``, ``not``) and conditional expressions (``a if c else b``) are
+likewise rejected with hints pointing to ``&``/``|``/``~`` and
+``where(c, a, b)``. ROOT accepts chained comparisons, because C++ does, but
 they mean ``(a < b) < c`` there rather than what they mean in Python — so they
 are almost always a mistake worth rewriting too.
 
@@ -152,6 +164,10 @@ XOR.
      - —
      - ``x ^ y``
      - ``x ^ y``
+   * - Left / right shift
+     - —
+     - —
+     - ``x << y``, ``x >> y``
 
 So a bit mask stays a bit mask, and a logical operator stays logical wherever
 the target language has one:

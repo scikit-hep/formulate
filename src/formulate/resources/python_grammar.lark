@@ -1,0 +1,65 @@
+# Operator precedence is taken from https://docs.python.org/3/reference/expressions.html#operator-precedence
+# "&", "|", "^" and "~" are Python's bitwise operators (elementwise on NumPy arrays).
+# Python's logical keywords ("and", "or", "not"), chained comparisons ("a < b < c"),
+# and conditional expressions ("a if c else b") are deliberately not supported;
+# see exceptions.debug_python for the hints pointing to "&", "|", "~", and "where".
+
+start: expr
+
+expr: comp_expr
+
+# Chained comparisons are disallowed; see note above.
+comp_expr: or_expr
+         | or_expr ">" or_expr -> gt
+         | or_expr ">=" or_expr -> gte
+         | or_expr "<" or_expr -> lt
+         | or_expr "<=" or_expr -> lte
+         | or_expr "!=" or_expr -> neq
+         | or_expr "==" or_expr -> eq
+
+or_expr: xor_expr
+       | or_expr "|" xor_expr -> bitor
+
+xor_expr: and_expr
+        | xor_expr "^" and_expr -> xor
+
+and_expr: shift_expr
+        | and_expr "&" shift_expr -> bitand
+
+shift_expr: sum
+          | shift_expr "<<" sum -> lshift
+          | shift_expr ">>" sum -> rshift
+
+sum: term
+   | sum "+" term  -> add
+   | sum "-" term  -> sub
+
+term: factor
+    | term "*" factor -> mul
+    | term "/" factor -> div
+    | term "//" factor -> floordiv
+    | term "%" factor -> mod
+
+factor: pow
+      | "+" factor -> pos
+      | "-" factor -> neg
+      | "~" factor -> bitnot
+
+# Note that this is the only operation that groups from the right.
+pow: atom
+   | atom "**" factor -> pow
+
+atom: "(" expr ")"
+    | NAME -> symbol
+    | NUMBER -> literal
+    | STRING -> literal
+    | func_name trailer -> func
+
+func_name: NAME
+trailer: "(" [arglist] ")"
+arglist: expr ("," expr)* [","]
+NAME: /(?!\d)\w+(\.\w+)*/
+STRING: /"(?:[^"\\\n\r]|\\.)*"|'(?:[^'\\\n\r]|\\.)*'/
+%import common.NUMBER
+%import common.WS
+%ignore WS

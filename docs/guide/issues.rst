@@ -145,11 +145,12 @@ The two evaluation engines do not accept or compute the same things
 
 **They support different expressions.** The ``"numexpr"`` engine evaluates
 what :meth:`~formulate.AST.AST.to_numexpr` renders, so anything that does not
-convert to NumExpr -- indexing, ``Length$``, ``a:b``, ``TMath::Min`` -- is
-refused. The ``"python"`` engine has no equivalent for the ROOT-only ``TMath``
-functions or for NumExpr's ``contains``, which the ``"numexpr"`` engine does
-run. This is intended: each engine does what its library can do faithfully, and raises
-``ValueError`` for the rest.
+convert to NumExpr -- indexing, ``Length$``, ``a:b``, ``TMath::Min``, ``//``,
+``<<``, ``>>``, and string literals -- is refused. The ``"python"`` engine has
+no equivalent for the ROOT-only ``TMath`` functions or for NumExpr's
+``contains``, which the ``"numexpr"`` engine does run. This is intended: each
+engine does what its library can do faithfully, and raises ``ValueError`` for
+the rest.
 
 **NumExpr can only reduce as its last step.** In the ``"numexpr"`` engine, a
 reduction (``sum``, ``prod``, ``min``, ``max``, or ROOT's ``Sum$``, ``Min$`` and

@@ -29,7 +29,7 @@ import lark
 
 from . import AST
 from ._traversal import fold
-from .exceptions import UnknownNameError
+from .exceptions import ParseError, UnknownNameError
 from .identifiers import (
     BINARY_OPERATORS,
     CONSTANTS,
@@ -38,6 +38,9 @@ from .identifiers import (
     FUNCTION_ALIASES,
     FUNCTIONS,
     NAMESPACES,
+    PYTHON_BINARY_FUNCTIONS,
+    PYTHON_FUNCTIONS,
+    PYTHON_UNARY_FUNCTIONS,
     UNARY_OPERATORS,
 )
 
@@ -143,11 +146,159 @@ def _constant(node: AST.AST) -> Callable[[], AST.AST]:
     return lambda: node
 
 
+# Python syntax lookup tables: case-sensitive, no ROOT/NumExpr constant aliases.
+_PYTHON_CONSTANTS = CONSTANTS - {"true", "false"}
+_NUMPY_CONSTANTS = {"pi": "pi", "e": "exp1", "inf": "inf", "nan": "nan"}
+_FLOAT_SPECIALS = {"inf": "inf", "+inf": "inf", "-inf": "neginf", "nan": "nan"}
+_NUMPY_FUNC_NAMES = {
+    numpy_name: canonical for canonical, numpy_name in PYTHON_FUNCTIONS.items()
+}
+_PYTHON_BARE_FUNC_NAMES = {
+    **{
+        name: name
+        for name in PYTHON_FUNCTIONS
+        if name not in ("tmath_min", "tmath_max")
+    },
+    **_NUMPY_FUNC_NAMES,
+    **FUNCTION_ALIASES,
+    "complex": "complex",
+}
+_PYTHON_UNARY_OP_FUNCS = {func: op for op, func in PYTHON_UNARY_FUNCTIONS.items()}
+_PYTHON_BINARY_OP_FUNCS = {func: op for op, func in PYTHON_BINARY_FUNCTIONS.items()}
+_STATEMENT_KEYWORDS = frozenset(
+    {
+        "assert",
+        "break",
+        "class",
+        "continue",
+        "def",
+        "del",
+        "from",
+        "global",
+        "import",
+        "nonlocal",
+        "pass",
+        "raise",
+        "return",
+        "yield",
+    }
+)
+
+
+def _unwrap_string_literal(node: lark.Tree | lark.Token) -> str | None:
+    """Return the string value if `node` is a single-chain string literal, else None."""
+    while isinstance(node, lark.Tree) and len(node.children) == 1:
+        if node.data == "literal":
+            tok = node.children[0]
+            if isinstance(tok, lark.Token) and tok.type == "STRING":
+                return str(literal_eval(str(tok)))
+            return None
+        node = node.children[0]
+    return None
+
+
+def _expand_python_func(
+    raw_name: str,
+    arguments: tuple[Any, ...],
+    *,
+    getter: str | None,
+) -> tuple[Sequence[Any], Callable[..., AST.AST]]:
+    """Resolve a call in Python syntax (case-sensitive, optional ``np.`` prefix)."""
+    if getter is not None and raw_name == getter:
+        if len(arguments) != 1:
+            msg = f"{getter}() takes exactly 1 argument, got {len(arguments)}."
+            raise TypeError(msg)
+        target = _unwrap_string_literal(arguments[0])
+        if target is None:
+            msg = f"{getter}() argument must be a string literal."
+            raise TypeError(msg)
+        return (), _constant(AST.Symbol(target, is_constant=False))
+
+    if (
+        raw_name == "float"
+        and len(arguments) == 1
+        and (text := _unwrap_string_literal(arguments[0])) is not None
+        and (special := _FLOAT_SPECIALS.get(text)) is not None
+    ):
+        return (), _constant(AST.Symbol(special))
+
+    if raw_name.startswith(("np.", "numpy.")):
+        _, bare = raw_name.split(".", 1)
+        func_table = _NUMPY_FUNC_NAMES
+    else:
+        bare = raw_name
+        func_table = _PYTHON_BARE_FUNC_NAMES
+
+    if (unary_op := _PYTHON_UNARY_OP_FUNCS.get(bare)) is not None:
+        if len(arguments) != 1:
+            msg = f'Function "{bare}" takes 1 argument, not {len(arguments)}.'
+            raise ValueError(msg)
+        return arguments, functools.partial(AST.UnaryOperator, unary_op)
+
+    if (binary_op := _PYTHON_BINARY_OP_FUNCS.get(bare)) is not None:
+        if len(arguments) != 2:
+            msg = f'Function "{bare}" takes 2 arguments, not {len(arguments)}.'
+            raise ValueError(msg)
+        return arguments, functools.partial(AST.BinaryOperator, binary_op)
+
+    canonical = func_table.get(bare)
+    if canonical is None:
+        msg = f'Unknown function or constant "{raw_name}"'
+        raise UnknownNameError(msg, name=raw_name)
+    return arguments, lambda *args: AST.Call(canonical, args)
+
+
+def _expand_python_symbol(
+    written: str,
+    *,
+    variables: Container[str] | None,
+    recognize_constants: bool,
+) -> tuple[Sequence[Any], Callable[..., AST.AST]]:
+    """Resolve a symbol in Python syntax (case-sensitive, D5 constants)."""
+    if written in ("True", "False"):
+        return (), _constant(
+            AST.Symbol(written.lower(), bare_name=written, is_constant=True)
+        )
+    if written in _STATEMENT_KEYWORDS:
+        msg = (
+            f"Statements are not supported: expected a single expression, "
+            f"not '{written}'."
+        )
+        raise ParseError(msg)
+    is_variable = variables is not None and written in variables
+    if (
+        recognize_constants
+        and not is_variable
+        and written.startswith(("np.", "numpy."))
+    ):
+        _, bare = written.split(".", 1)
+        if (canonical := _NUMPY_CONSTANTS.get(bare)) is not None:
+            return (), _constant(AST.Symbol(canonical, is_constant=True))
+    first, *rest = written.split(".")
+    if (
+        not first.isidentifier()
+        or iskeyword(first)
+        or any(not f"_{part}".isidentifier() or iskeyword(part) for part in rest)
+    ):
+        msg = f'The symbol "{written}" is not a valid symbol.'
+        raise SyntaxError(msg)
+    is_constant = (
+        recognize_constants and not is_variable and written in _PYTHON_CONSTANTS
+    )
+    bare_name = written if is_constant else None
+    return (), _constant(
+        AST.Symbol(written, bare_name=bare_name, is_constant=is_constant)
+    )
+
+
 def _expand(
     ptnode: lark.Tree,
     *,
     variables: Container[str] | None = None,
     root_syntax: bool = False,
+    python_syntax: bool = False,
+    recognize_constants: bool = True,
+    getter: str | None = None,
 ) -> tuple[Sequence[Any], Callable[..., AST.AST]]:
     """Decompose one parse-tree node for `fold`.
 
@@ -174,20 +325,22 @@ def _expand(
             return children, lambda mat, *ind: AST.Matrix(mat, ind)
 
         case lark.Tree(data="func", children=(func_name, trailer)):
+            arg_list = trailer.children[0]
+            arguments = () if arg_list is None else tuple(arg_list.children)
+            if python_syntax:
+                return _expand_python_func(
+                    str(func_name.children[0]), arguments, getter=getter
+                )
+
             func_name = _get_function_name(func_name)
 
             # In case the function is actually a constant
             if func_name in CONSTANTS:
-                if (
-                    trailer.children[0] is not None
-                    and len(trailer.children[0].children) != 0
-                ):
+                if arguments:
                     msg = f'The constant "{func_name}" should not have arguments.'
                     raise SyntaxError(msg)
                 return (), _constant(AST.Symbol(func_name))
 
-            arg_list = trailer.children[0]
-            arguments = () if arg_list is None else tuple(arg_list.children)
             # ROOT's functions take doubles, except Length$, which counts.
             if root_syntax and func_name != "length":
                 return arguments, lambda *args: AST.Call(
@@ -197,6 +350,12 @@ def _expand(
 
         case lark.Tree(data="symbol", children=children):
             written = _get_var_name(children[0])
+            if python_syntax:
+                return _expand_python_symbol(
+                    written,
+                    variables=variables,
+                    recognize_constants=recognize_constants,
+                )
             # Bare ROOT $ functions (e.g. Length$, Sum$) used without parens
             if written.endswith("$"):
                 func_name = written.removesuffix("$").lower()
@@ -257,15 +416,35 @@ def toast(
     *,
     variables: Iterable[str] | None = None,
     root_syntax: bool = False,
+    python_syntax: bool = False,
+    recognize_constants: bool = True,
+    getter: str | None = None,
 ) -> AST.AST:
     """Convert a lark parse tree into the backend-neutral AST."""
     if variables is None:
-        return fold(ptnode, functools.partial(_expand, root_syntax=root_syntax))
+        return fold(
+            ptnode,
+            functools.partial(
+                _expand,
+                root_syntax=root_syntax,
+                python_syntax=python_syntax,
+                recognize_constants=recognize_constants,
+                getter=getter,
+            ),
+        )
     known: Container[str] = (
         variables
         if isinstance(variables, (AbstractSet, Mapping))
         else frozenset(variables)
     )
     return fold(
-        ptnode, functools.partial(_expand, variables=known, root_syntax=root_syntax)
+        ptnode,
+        functools.partial(
+            _expand,
+            variables=known,
+            root_syntax=root_syntax,
+            python_syntax=python_syntax,
+            recognize_constants=recognize_constants,
+            getter=getter,
+        ),
     )

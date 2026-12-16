@@ -11,13 +11,14 @@ for example::
 import argparse
 import sys
 
-from . import from_numexpr, from_root
+from . import from_numexpr, from_python, from_root
 from ._version import __version__
 
 _EPILOG = """\
 examples:
   formulate --from-root '(A && B) || TMath::Sqrt(A)' --to-numexpr
   formulate --from-numexpr '(A & B) | sqrt(A)' --to-root
+  formulate --from-python '(A & B) | sqrt(A)' --to-root
   formulate --from-root 'TMath::Sqrt(x) > 5*pi' --variables
 """
 
@@ -45,6 +46,9 @@ def parse_args(args: list[str]) -> str:
     )
     from_group.add_argument(
         "--from-numexpr", metavar="EXPRESSION", help="parse a NumExpr expression"
+    )
+    from_group.add_argument(
+        "--from-python", metavar="EXPRESSION", help="parse a Python expression"
     )
 
     to_group = parser.add_mutually_exclusive_group(required=True)
@@ -80,6 +84,8 @@ def parse_args(args: list[str]) -> str:
         expression = from_root(parsed_args.from_root)
     elif parsed_args.from_numexpr is not None:
         expression = from_numexpr(parsed_args.from_numexpr)
+    elif parsed_args.from_python is not None:
+        expression = from_python(parsed_args.from_python)
     else:  # pragma: no cover
         msg = (
             "This should never happen. "

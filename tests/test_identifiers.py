@@ -123,6 +123,30 @@ def test_every_operator_a_backend_lacks_has_a_display_name():
             'Operator "~" (bitwise NOT) is not supported in ROOT.',
         ),
         (
+            lambda: formulate.from_python("a // b").to_root(),
+            'Operator "//" (floor division) is not supported in ROOT.',
+        ),
+        (
+            lambda: formulate.from_python("a // b").to_numexpr(),
+            'Operator "//" (floor division) is not supported in NumExpr.',
+        ),
+        (
+            lambda: formulate.from_python("a << b").to_root(),
+            'Operator "<<" (left shift) is not supported in ROOT.',
+        ),
+        (
+            lambda: formulate.from_python("a << b").to_numexpr(),
+            'Operator "<<" (left shift) is not supported in NumExpr.',
+        ),
+        (
+            lambda: formulate.from_python("a >> b").to_root(),
+            'Operator ">>" (right shift) is not supported in ROOT.',
+        ),
+        (
+            lambda: formulate.from_python("a >> b").to_numexpr(),
+            'Operator ">>" (right shift) is not supported in NumExpr.',
+        ),
+        (
             lambda: formulate.evaluate(
                 "a:b", {"a": [1], "b": [2]}, syntax="root", engine="numexpr"
             ),
@@ -188,6 +212,41 @@ def test_every_root_function_name_parses_and_round_trips(canonical, root_name):
 def test_every_numexpr_function_name_parses_and_round_trips(numexpr_name):
     parsed = formulate.from_numexpr(f"{numexpr_name}(x)")
     assert parsed.to_numexpr() == f"{numexpr_name}(x)"
+
+
+@pytest.mark.parametrize(("canonical", "python_name"), sorted(PYTHON_FUNCTIONS.items()))
+def test_every_python_function_name_parses_and_round_trips(canonical, python_name):
+    parsed = formulate.from_python(f"np.{python_name}(x)")
+    assert parsed.function == canonical
+    assert parsed.to_python() == f"np.{python_name}(x)"
+
+
+@pytest.mark.parametrize(("op", "python_name"), sorted(PYTHON_UNARY_FUNCTIONS.items()))
+def test_every_python_unary_function_operator_round_trips(op, python_name):
+    parsed = formulate.from_python(f"np.{python_name}(x)")
+    assert parsed.operator == op
+    assert parsed.to_python() == f"np.{python_name}(x)"
+
+
+@pytest.mark.parametrize(("op", "python_name"), sorted(PYTHON_BINARY_FUNCTIONS.items()))
+def test_every_python_binary_function_operator_round_trips(op, python_name):
+    parsed = formulate.from_python(f"np.{python_name}(x, y)")
+    assert parsed.operator == op
+    assert parsed.to_python() == f"np.{python_name}(x, y)"
+
+
+@pytest.mark.parametrize(
+    "rendering",
+    [pytest.param(value, id=name) for name, value in sorted(PYTHON_CONSTANTS.items())],
+)
+def test_every_python_constant_rendering_round_trips(rendering):
+    source = str(rendering)
+    parsed = formulate.from_python(source)
+    assert parsed.to_python() == source or (
+        isinstance(rendering, float)
+        and rendering < 0
+        and parsed.to_python() == f"({source})"
+    )
 
 
 @pytest.mark.parametrize(("alias", "target"), sorted(FUNCTION_ALIASES.items()))

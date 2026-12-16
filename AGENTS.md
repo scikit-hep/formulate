@@ -5,12 +5,13 @@ This file provides guidance to agents when working with code in this repository.
 ## What this is
 
 `formulate` converts expressions between ROOT/`TTreeFormula` syntax, NumExpr syntax, and
-(output-only) plain Python/NumPy. Public API is `formulate.from_root(str)` /
+Python/NumPy syntax. Public API is `formulate.from_python(str)` / `formulate.from_root(str)` /
 `formulate.from_numexpr(str)` returning an `AST`, then `.to_root()`, `.to_numexpr()`,
-`.to_python()`, or the `.variables` / `.named_constants` / `.unnamed_constants` properties.
+`.to_python()`, or the `.variables` / `.named_constants` / `.unnamed_constants` / `.functions`
+properties.
 `formulate.evaluate(expression, variables, syntax=, engine=)` (and `AST.evaluate`) computes an
-expression on NumPy or awkward arrays instead of converting it. There is also a `formulate`
-CLI (`src/formulate/cli.py`).
+expression on NumPy or awkward arrays instead of converting it (defaulting to `syntax="python"`
+and `engine="python"`). There is also a `formulate` CLI (`src/formulate/cli.py`).
 
 ## Commands
 
@@ -48,11 +49,13 @@ half, which skips.
 
 Pipeline, in order:
 
-1. **Grammar** — `src/formulate/resources/{root,numexpr}_grammar.lark`, parsed by lark's LALR
+1. **Grammar** — `src/formulate/resources/{python,root,numexpr}_grammar.lark`, parsed by lark's LALR
    parser (cached per backend in `__init__.py`). Each grammar encodes _its own_ language's
    precedence: ROOT follows C++ (bitwise `&`/`|` bind looser than comparisons and `&&`/`||`
    looser still, `^` is exponentiation, `!` is logical not, there is no `~`), NumExpr follows
-   Python (`&`/`|` bind tighter than comparisons, `^` is XOR, chained comparisons are rejected).
+   Python (`&`/`|` bind tighter than comparisons, `^` is XOR, chained comparisons are rejected),
+   and Python adds `//`, `<<`, `>>`, and string literals (while still rejecting `and`/`or`/`not`,
+   chained comparisons, and `a if c else b` with hints).
    Rule aliases (`-> add`, `-> inv`, `-> multi_out`) are the canonical operator names used
    downstream. Logical and bitwise operators are distinct canonical names: ROOT's `&&`/`||`/`!`
    are `and`/`or`/`inv`, while `&`/`|`/`~`/`^` (bitwise in both languages) are

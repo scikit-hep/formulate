@@ -1,8 +1,4 @@
-"""Serialization of parsed expressions to plain Python/NumPy syntax.
-
-Python is an output-only backend (there is no ``from_python``), so these tests
-pin the exact rendering and check that it is valid, evaluable Python.
-"""
+"""Parsing Python expressions with ``from_python`` and serializing to Python/NumPy."""
 
 from __future__ import annotations
 
@@ -206,3 +202,216 @@ def test_non_finite_constants_are_rendered_as_python_floats(expr, check):
 @pytest.mark.parametrize(("expr", "expected"), [("true", True), ("false", False)])
 def test_boolean_constants(expr, expected):
     assert eval(formulate.from_root(expr).to_python()) is expected
+
+
+# --- from_python: operators, precedence, and round-trips ---
+
+
+@pytest.mark.parametrize(
+    ("source", "expected_python"),
+    [
+        ("a + b * c", "(a + (b * c))"),
+        ("a // b", "(a // b)"),
+        ("a << 2", "(a << 2)"),
+        ("a >> 1", "(a >> 1)"),
+        ("a + b << 1", "((a + b) << 1)"),
+        ("a << b & c", "((a << b) & c)"),
+        ("a & b ^ c | d", "(((a & b) ^ c) | d)"),
+        ("a | b == c", "((a | b) == c)"),
+        ("a // b // c", "((a // b) // c)"),
+        ("a << b << c", "((a << b) << c)"),
+        ("a >> b >> c", "((a >> b) >> c)"),
+        ("2 ** 3 ** 2", "(2 ** (3 ** 2))"),
+        ("-a ** 2", "(-(a ** 2))"),
+        ("2 ** -3", "(2 ** (-3))"),
+        ("~a & b", "((~a) & b)"),
+        ("sqrt(x)", "np.sqrt(x)"),
+        ("np.sqrt(x)", "np.sqrt(x)"),
+        ("numpy.sqrt(x)", "np.sqrt(x)"),
+        ("pow(x, 2)", "np.power(x, 2)"),
+        ("np.power(x, 2)", "np.power(x, 2)"),
+        ("minimum(a, b)", "np.minimum(a, b)"),
+        ("np.minimum(a, b)", "np.minimum(a, b)"),
+        ("maximum(a, b)", "np.maximum(a, b)"),
+        ("numpy.maximum(a, b)", "np.maximum(a, b)"),
+        ("logical_and(a, b)", "np.logical_and(a, b)"),
+        ("np.logical_and(a, b)", "np.logical_and(a, b)"),
+        ("numpy.logical_or(a, b)", "np.logical_or(a, b)"),
+        ("np.logical_not(a)", "np.logical_not(a)"),
+        ("float('inf')", "float('inf')"),
+        ("float('+inf')", "float('inf')"),
+        ("float('-inf')", "float('-inf')"),
+        ("float('nan')", "float('nan')"),
+        ("np.inf", "float('inf')"),
+        ("numpy.nan", "float('nan')"),
+        ("np.pi", str(np.pi)),
+        ("numpy.e", str(np.e)),
+        ("True", "True"),
+        ("False", "False"),
+        ("'hello'", "'hello'"),
+        ('"world"', "'world'"),
+        (r"'a\'b\n'", repr("a'b\n")),
+        ('""', "''"),
+    ],
+)
+def test_from_python_to_python(source, expected_python):
+    assert formulate.from_python(source).to_python() == expected_python
+
+
+def test_from_python_logical_functions_convert_to_root_and_numexpr():
+    assert formulate.from_python("np.logical_and(a, b)").to_root() == "(a && b)"
+    assert formulate.from_python("np.logical_or(a, b)").to_root() == "(a || b)"
+    assert formulate.from_python("np.logical_not(a)").to_root() == "(!a)"
+    assert formulate.from_python("np.logical_and(a, b)").to_numexpr() == "(a & b)"
+
+
+def test_from_python_logical_functions_check_arity():
+    with pytest.raises(ValueError, match='"logical_not" takes 1 argument, not 2'):
+        formulate.from_python("np.logical_not(a, b)")
+    with pytest.raises(ValueError, match='"logical_and" takes 2 arguments, not 1'):
+        formulate.from_python("logical_and(a)")
+    with pytest.raises(ValueError, match='"logical_or" takes 2 arguments, not 3'):
+        formulate.from_python("logical_or(a, b, c)")
+
+
+def test_from_python_case_sensitivity():
+    assert formulate.from_python("sin(x)").to_python() == "np.sin(x)"
+    for bad in ("Sin(x)", "SQRT(x)", "NP.sqrt(x)", "Numpy.sin(x)", "np.Sin(x)"):
+        with pytest.raises(formulate.UnknownNameError):
+            formulate.from_python(bad)
+
+
+def test_from_python_constants_and_recognize_constants():
+    # Canonical constants (except lowercase true/false) are recognized by default
+    assert formulate.from_python("pi").named_constants == {"pi"}
+    assert formulate.from_python("tau").named_constants == {"tau"}
+    assert formulate.from_python("inf").named_constants == {"inf"}
+    assert formulate.from_python("nan").named_constants == {"nan"}
+    assert formulate.from_python("True").named_constants == {"true"}
+    assert formulate.from_python("False").named_constants == {"false"}
+    assert formulate.from_python("np.pi").named_constants == {"pi"}
+    assert formulate.from_python("np.e").named_constants == {"exp1"}
+
+    # Lowercase true/false and ROOT/NumExpr aliases are ordinary variables
+    for name in ("true", "false", "e_num", "twopi", "oneoverpi", "clight", "np.foo"):
+        parsed = formulate.from_python(name)
+        assert parsed.variables == {name}
+        assert parsed.named_constants == set()
+
+    # recognize_constants=False keeps only True and False as constants
+    for name in ("pi", "tau", "inf", "nan", "np.pi", "numpy.e"):
+        parsed = formulate.from_python(name, recognize_constants=False)
+        assert parsed.variables == {name}
+        assert parsed.named_constants == set()
+    assert formulate.from_python("True", recognize_constants=False).named_constants == {
+        "true"
+    }
+    assert formulate.from_python(
+        "False", recognize_constants=False
+    ).named_constants == {"false"}
+
+    # variables= overrides constants even when recognize_constants=True
+    parsed = formulate.from_python("pi + np.pi + tau", variables={"pi", "np.pi"})
+    assert parsed.variables == {"pi", "np.pi"}
+    assert parsed.named_constants == {"tau"}
+
+
+def test_from_python_string_literals():
+    parsed = formulate.from_python("'hello'")
+    assert str(parsed) == "'hello'"
+    assert parsed.unnamed_constants == {"hello"}
+    assert parsed.to_python() == "'hello'"
+    assert parsed.evaluate() == "hello"
+    with pytest.raises(ValueError, match="String literals are not supported in ROOT"):
+        parsed.to_root()
+    with pytest.raises(
+        ValueError, match="String literals are not supported in NumExpr"
+    ):
+        parsed.to_numexpr()
+    with pytest.raises(
+        ValueError, match="String literals are not supported in NumExpr"
+    ):
+        parsed.evaluate(engine="numexpr")
+
+
+def test_from_python_float_call_only_folds_special_strings():
+    for bad in ("float(x)", "float(1)", "float('1.5')", "float('inf', 'extra')"):
+        with pytest.raises(formulate.UnknownNameError) as excinfo:
+            formulate.from_python(bad)
+        assert excinfo.value.name == "float"
+
+
+def test_from_python_getter():
+    parsed = formulate.from_python("get('evt/P3/P3.Py') + get('pi')", getter="get")
+    assert parsed.variables == {"evt/P3/P3.Py", "pi"}
+    assert parsed.named_constants == set()
+    data = {"evt/P3/P3.Py": np.array([1.0, 2.0]), "pi": np.array([10.0, 20.0])}
+    np.testing.assert_array_equal(parsed.evaluate(data), np.array([11.0, 22.0]))
+    np.testing.assert_array_equal(
+        parsed.evaluate(data, engine="numexpr"), np.array([11.0, 22.0])
+    )
+
+    # Custom getter name
+    custom = formulate.from_python("fetch('ArrayI32[10]') * 2", getter="fetch")
+    assert custom.variables == {"ArrayI32[10]"}
+    np.testing.assert_array_equal(
+        custom.evaluate({"ArrayI32[10]": np.array([3, 4])}), np.array([6, 8])
+    )
+
+    # Non-identifier names from getter are refused by to_python/to_root/to_numexpr
+    for backend in ("to_python", "to_root", "to_numexpr"):
+        with pytest.raises(ValueError, match="cannot be written"):
+            getattr(custom, backend)()
+
+    # Valid identifier names from getter still serialize cleanly
+    simple = formulate.from_python("get('x') + 1", getter="get")
+    assert simple.to_python() == "(x + 1)"
+    assert simple.to_root() == "(x + 1)"
+    assert simple.to_numexpr() == "(x + 1)"
+
+    # Without getter=, get() is unknown
+    with pytest.raises(formulate.UnknownNameError):
+        formulate.from_python("get('x')")
+
+
+@pytest.mark.parametrize(
+    "bad_call",
+    ["get()", "get('a', 'b')", "get(x)", "get(1)", "get('a' + 'b')"],
+)
+def test_from_python_getter_invalid_arguments_raise_type_error(bad_call):
+    with pytest.raises(TypeError):
+        formulate.from_python(bad_call, getter="get")
+
+
+def test_from_python_caching():
+    a = formulate.from_python("x + pi")
+    b = formulate.from_python("x + pi")
+    assert a is b
+
+    c = formulate.from_python("x + pi", recognize_constants=False)
+    assert c is not a
+    assert c is formulate.from_python("x + pi", recognize_constants=False)
+
+    d = formulate.from_python("get('x')", getter="get")
+    assert d is formulate.from_python("get('x')", getter="get")
+
+    # variables= bypasses cache
+    e = formulate.from_python("x + pi", variables={"pi"})
+    f = formulate.from_python("x + pi", variables={"pi"})
+    assert e is not f
+
+
+def test_from_python_new_operators_evaluate_and_refuse_other_backends():
+    x = np.array([7, 8, 9])
+    np.testing.assert_array_equal(formulate.evaluate("x // 2", {"x": x}), x // 2)
+    np.testing.assert_array_equal(formulate.evaluate("x << 1", {"x": x}), x << 1)
+    np.testing.assert_array_equal(formulate.evaluate("x >> 1", {"x": x}), x >> 1)
+
+    for expr in ("x // 2", "x << 1", "x >> 1"):
+        parsed = formulate.from_python(expr)
+        with pytest.raises(ValueError, match="not supported in ROOT"):
+            parsed.to_root()
+        with pytest.raises(ValueError, match="not supported in NumExpr"):
+            parsed.to_numexpr()
+        with pytest.raises(ValueError, match="not supported in NumExpr"):
+            parsed.evaluate({"x": x}, engine="numexpr")
