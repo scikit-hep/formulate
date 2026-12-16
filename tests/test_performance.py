@@ -15,6 +15,7 @@ from __future__ import annotations
 import random
 import time
 
+import numpy as np
 import pytest
 
 import formulate
@@ -94,7 +95,11 @@ def test_deeply_nested_calls_survive_every_walk():
     assert str(parsed).count("sqrt") == DEEP_NESTING
     assert parsed.to_python().count("np.sqrt") == DEEP_NESTING
     assert parsed.to_root().count("TMath::Sqrt") == DEEP_NESTING
+    assert sum(1 for _ in parsed.walk()) == DEEP_NESTING + 1
     assert parsed.variables == {"a"}
+    assert parsed.functions == {"sqrt"}
+    # Evaluation is a walk too, and runs NumPy at every level of it.
+    assert parsed.evaluate({"a": np.array([1.0])}) == 1.0
 
 
 @pytest.mark.parametrize(

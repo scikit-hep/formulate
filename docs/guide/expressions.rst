@@ -8,6 +8,8 @@ handful of constructs it deliberately refuses.
 Three languages are involved. ROOT and NumExpr can each be both an input and an
 output; Python is output-only, and is rendered with NumPy function names, so it
 is meant to be evaluated somewhere ``numpy`` is imported as ``np``.
+What formulate can compute itself, with :func:`formulate.evaluate`, is listed
+under :ref:`expressions-evaluation`.
 
 .. jupyter-execute::
    :hide-code:
@@ -95,10 +97,17 @@ input; write ``(a < b) & (b < c)``. ROOT accepts chains, because C++ does, but
 they mean ``(a < b) < c`` there rather than what they mean in Python — so they
 are almost always a mistake worth rewriting too.
 
-Logical operators
-~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Logical and bitwise operators
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-.. list-table::
+The two languages have different operator families here, and formulate keeps
+them apart. ROOT's ``&&``, ``||`` and ``!`` are **logical**: any nonzero number
+is true, and the result is ``0`` or ``1``. NumExpr's ``&``, ``|``, ``^`` and
+``~`` are NumPy's **bitwise** operators, which are logical only on booleans.
+ROOT's ``TTreeFormula`` also has a bitwise ``&`` and ``|``, but no ``~`` and no
+XOR.
+
+.. list-table:: Logical
    :header-rows: 1
    :widths: 25 25 25 25
 
@@ -108,23 +117,62 @@ Logical operators
      - Python
    * - AND
      - ``x && y``
+     - ``x & y`` (booleans only)
+     - ``np.logical_and(x, y)``
+   * - OR
+     - ``x || y``
+     - ``x | y`` (booleans only)
+     - ``np.logical_or(x, y)``
+   * - NOT
+     - ``!x``
+     - ``~x`` (booleans only)
+     - ``np.logical_not(x)``
+
+.. list-table:: Bitwise
+   :header-rows: 1
+   :widths: 25 25 25 25
+
+   * - Operation
+     - ROOT
+     - NumExpr
+     - Python
+   * - AND
+     - ``x & y``
      - ``x & y``
      - ``x & y``
    * - OR
-     - ``x || y``
+     - ``x | y``
      - ``x | y``
      - ``x | y``
    * - NOT
-     - ``!x``
+     - —
      - ``~x``
-     - ``np.logical_not(x)``
+     - ``~x``
    * - XOR
      - —
      - ``x ^ y``
      - ``x ^ y``
 
-Each parser accepts only its own language's spelling, and tells you which one an
-expression needs if you get it wrong:
+So a bit mask stays a bit mask, and a logical operator stays logical wherever
+the target language has one:
+
+.. jupyter-execute::
+
+   print(formulate.from_numexpr("(flags & 4) != 0").to_root())
+   print(formulate.from_root("(pt > 20) && (eta < 2.4)").to_python())
+
+NumExpr has no logical operators at all, so ROOT's are written with its bitwise
+ones. That is exact when the operands are booleans — comparisons, which is
+what ``&&`` and ``||`` almost always combine — but not on numbers: ROOT's
+``!5`` is ``0`` where NumExpr's ``~5`` is ``-6``. See
+:ref:`issues-logical-bitwise`.
+
+.. jupyter-execute::
+
+   print(formulate.from_root("(pt > 20) && !(eta > 2.4)").to_numexpr())
+
+Each parser accepts only its own language's operators, and tells you which one
+an expression needs if you get it wrong:
 
 .. jupyter-execute::
 
@@ -133,16 +181,12 @@ expression needs if you get it wrong:
    except formulate.ParseError as error:
        print(error)
 
-Two differences are worth internalising. The operators **bind differently**
-against comparisons — ROOT's are logical and bind looser, NumExpr's are bitwise
-and bind tighter (see :ref:`issues-logical-binding`) — and **ROOT has no XOR**,
-since it spells exponentiation with ``^``, so a NumExpr expression using XOR
-cannot be converted to ROOT.
-
-Python's NOT is rendered as ``np.logical_not`` rather than ``~`` on purpose:
-ROOT's ``!`` is a logical negation, whereas NumPy's ``~`` is a bitwise
-inversion, and they disagree on anything that is not a boolean (``!5`` is ``0``
-but ``~5`` is ``-6``).
+Two more differences are worth internalising. The bitwise operators **bind
+differently** against comparisons — tighter in NumExpr, as in Python, and looser
+in ROOT, as in C++ — while ROOT's logical ones bind looser still (see
+:ref:`issues-logical-binding`). And ROOT has **no XOR and no bitwise NOT**:
+it spells exponentiation with ``^`` and has no ``~``, so a NumExpr expression
+using either cannot be converted to ROOT.
 
 The ROOT multi-output operator
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -226,7 +270,7 @@ Common functions
    * - ``log2``
      - ``TMath::Log2``
      - —
-     - —
+     - ``np.log2``
    * - ``log10``
      - ``TMath::Log10``
      - ``log10``
@@ -308,7 +352,8 @@ Array reductions
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 These take one array and return a scalar. ROOT spells them with a trailing
-``$``.
+``$``. When evaluated, they give one value per entry of a 2-D or jagged array;
+see :doc:`evaluation`.
 
 .. list-table::
    :header-rows: 1
@@ -635,6 +680,37 @@ Booleans and special values
 NumExpr has no literal for the non-finite values, so those three cannot be
 converted to it.
 
+.. _expressions-evaluation:
+
+What can be evaluated
+--------------------------------------
+
+:func:`formulate.evaluate` computes an expression rather than converting it
+(see :doc:`evaluation`). What it supports depends on the engine.
+
+The default ``"numpy"`` engine supports every operator above, indexing by a
+non-negative integer literal, and:
+
+* every function with a Python spelling in the tables above, computed with that
+  NumPy function -- ``TMath::Min`` and ``TMath::Max`` included;
+* ``complex``, ``length`` and the array reductions ``sum``, ``prod``,
+  ``min`` and ``max``, even where the Python column has a dash;
+* every constant, including ``inf``, ``neginf`` and ``nan``.
+
+It does not support the ROOT-specific ``TMath`` functions, or NumExpr's
+``contains``; those raise ``ValueError``. Reductions work per entry on 2-D and
+jagged arrays, as in ROOT; see :doc:`evaluation`.
+
+The ``"numexpr"`` engine supports what converts to NumExpr: the NumExpr column
+of every table on this page, with a reduction only as the outermost operation
+(see :ref:`issues-engines`).
+
+In both engines every function takes a fixed number of arguments, and a call
+with any other number raises ``ValueError`` before anything is computed. The
+reductions take exactly one: NumExpr's optional axis argument is not accepted,
+since what they reduce is always fixed: every axis after the first, which is
+all the values of each entry.
+
 Inspecting an expression
 --------------------------------------
 
@@ -652,7 +728,8 @@ Names come out in the order they first appear, and each is reported once. They
 are reported as ROOT spells them, which for a dotted branch name is *not* how
 ``to_numexpr()`` writes it — numexpr cannot take a dot, so those names are
 hex-encoded on the way out and it is the encoded name you must supply when you
-evaluate. See :ref:`issues-dotted-names`.
+evaluate the result with numexpr yourself (:func:`formulate.evaluate` takes the
+name as written). See :ref:`issues-dotted-names`.
 
 ``str()`` on the expression shows the parsed structure in canonical names, which
 is the quickest way to check how something was grouped:

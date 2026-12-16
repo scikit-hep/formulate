@@ -6,33 +6,71 @@ suggestions attached to it.
 
 from __future__ import annotations
 
+import pickle
+
 import lark
 import pytest
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
 import formulate
-from formulate.exceptions import ParseError, _build_parse_error
+from formulate.exceptions import ParseError, UnknownNameError, _build_parse_error
 
 # --- Semantic errors raised by the AST builder after a successful parse ---
 
 
+def test_unknown_name_error_is_exported_and_subclasses_value_error():
+    assert formulate.UnknownNameError is UnknownNameError
+    assert issubclass(UnknownNameError, ValueError)
+
+
+def test_unknown_name_error_survives_pickling():
+    with pytest.raises(UnknownNameError) as excinfo:
+        formulate.from_root("unknownfunc(a)")
+    error = excinfo.value
+    restored = pickle.loads(pickle.dumps(error))
+    assert type(restored) is UnknownNameError
+    assert restored.name == "unknownfunc"
+    assert str(restored) == str(error)
+    assert "unknownfunc" in str(error)
+    assert "Unknown function or constant" in str(error)
+
+
 def test_unknown_namespace_raises():
     # Only "tmath" is a recognized namespace; anything else is an error
-    with pytest.raises(ValueError, match="Unknown namespace"):
+    with pytest.raises(UnknownNameError, match="Unknown namespace") as excinfo:
         formulate.from_root("foo::sqrt(a)")
+    assert excinfo.value.name == "foo"
 
 
 def test_too_many_namespace_parts_raises():
     # A::B::C has three namespace segments, which is not supported
-    with pytest.raises(ValueError, match="Unknown function or constant"):
+    with pytest.raises(
+        UnknownNameError, match="Unknown function or constant"
+    ) as excinfo:
         formulate.from_root("A::B::C(a)")
+    assert excinfo.value.name == "A::B::C"
 
 
 def test_unknown_function_name_raises():
     # A syntactically valid call to a function formulate does not know
-    with pytest.raises(ValueError, match="Unknown function or constant"):
+    with pytest.raises(
+        UnknownNameError, match="Unknown function or constant"
+    ) as excinfo:
         formulate.from_root("unknownfunc(a)")
+    assert excinfo.value.name == "unknownfunc"
+
+    with pytest.raises(
+        UnknownNameError, match="Unknown function or constant"
+    ) as excinfo:
+        formulate.from_numexpr("unknownfunc(a)")
+    assert excinfo.value.name == "unknownfunc"
+
+    with pytest.raises(
+        UnknownNameError, match="Unknown function or constant"
+    ) as excinfo:
+        formulate.from_root("TMath::NoSuchFunc(a)")
+    assert excinfo.value.name == "nosuchfunc"
 
 
 def test_constant_called_with_arguments_raises():
@@ -51,6 +89,11 @@ def test_python_keyword_as_symbol_raises(keyword):
 def test_python_keyword_inside_a_dotted_name_raises():
     with pytest.raises(SyntaxError, match="not a valid symbol"):
         formulate.from_root("tree.class")
+
+
+def test_python_keyword_after_a_digit_led_part_raises():
+    with pytest.raises(SyntaxError, match="not a valid symbol"):
+        formulate.from_root("cone_0.30.class")
 
 
 def test_unknown_dollar_suffix_raises():
@@ -93,8 +136,11 @@ def test_unsupported_syntax_is_rejected(expr):
 def test_parse_error_keeps_the_underlying_lark_error():
     with pytest.raises(ParseError) as excinfo:
         formulate.from_root("a +")
+    assert isinstance(excinfo.value, SyntaxError)
     assert isinstance(excinfo.value.lark_error, lark.LarkError)
     assert excinfo.value.__cause__ is excinfo.value.lark_error
+    assert excinfo.value.msg == str(excinfo.value)
+    assert excinfo.value.args == (str(excinfo.value),)
 
 
 def test_parse_error_points_at_the_offending_location():
@@ -118,11 +164,7 @@ def test_parse_error_says_so_when_it_has_no_suggestions():
 @pytest.mark.parametrize(
     ("expr", "suggestion"),
     [
-        ("a&b", "Use '&&' instead of '&'."),
-        ("a&&b&c", "Use '&&' instead of '&'."),
-        ("a|b", "Use '||' instead of '|'."),
-        ("a||b|c", "Use '||' instead of '|'."),
-        ("~a", "Use '!' instead of '~'."),
+        ("~a", "ROOT has no bitwise '~'. Use '!' if a logical NOT was meant."),
         ("(a:b)+c", "':' separates the expressions of a TTree::Draw"),
     ],
 )
@@ -165,12 +207,24 @@ def test_not_equal_does_not_trigger_the_bang_suggestion():
     assert "Use '~' instead of '!'." not in str(excinfo.value)
 
 
+@pytest.mark.parametrize("expr", ["a & b | c", "a&&b&c", "a||b|c"])
+def test_bitwise_operators_parse_in_root(expr):
+    """ROOT has a bitwise '&' and '|', so they are not mistakes to correct."""
+    formulate.from_root(expr)
+
+
+def test_bitwise_operators_draw_no_suggestion_in_root():
+    with pytest.raises(ParseError) as excinfo:
+        formulate.from_root("(a & b | c")
+    assert "No suggestions available" in str(excinfo.value)
+
+
 def test_several_suggestions_are_reported_together():
     with pytest.raises(ParseError) as excinfo:
-        formulate.from_root("a & b | c")
+        formulate.from_root("(~a:b)")
     message = str(excinfo.value)
-    assert "Use '&&' instead of '&'." in message
-    assert "Use '||' instead of '|'." in message
+    assert "ROOT has no bitwise '~'." in message
+    assert "':' separates the expressions of a TTree::Draw" in message
 
 
 def test_build_parse_error_without_unexpected_input():
@@ -181,6 +235,19 @@ def test_build_parse_error_without_unexpected_input():
     assert isinstance(result, ParseError)
     assert "- Try this fix" in str(result)
     assert "at or near" not in str(result)
+
+
+def test_parse_error_survives_pickling():
+    with pytest.raises(ParseError) as excinfo:
+        formulate.from_root("a +")
+    error = excinfo.value
+    assert error.lark_error is not None
+    restored = pickle.loads(pickle.dumps(error))
+    assert type(restored) is ParseError
+    assert isinstance(restored, SyntaxError)
+    assert restored.msg == error.msg
+    assert str(restored) == str(error)
+    assert restored.lark_error is None
 
 
 # --- Fuzzing ---

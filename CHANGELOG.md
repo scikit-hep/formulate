@@ -2,7 +2,27 @@
 
 ## Unreleased
 
-This is a bug-fix and maintenance release. Its only breaking change is that Python 3.10, which has reached end of life, is no longer supported; Python 3.11 or newer is required.
+This release adds evaluation of expressions, alongside bug fixes and maintenance. Its breaking changes are that Python 3.10 is no longer supported, and that logical and bitwise operators are now distinct, which changes the output of some conversions.
+
+### Breaking changes
+
+- Python 3.10, which has reached end of life, is no longer supported; Python 3.11 or newer is required.
+- NumExpr's `&`, `|` and `~` were treated as the logical operators ROOT spells `&&`, `||` and `!`, which is only true on booleans: `(flags & 4) != 0` converted to ROOT as `((flags && 4) != 0)`, losing the bit mask. They now parse to new bitwise operators (`bitand`, `bitor`, `bitnot` in the AST). NumExpr's `&` and `|` convert to ROOT's bitwise `&` and `|`, and `~`, which ROOT does not have, raises instead of becoming `!`.
+- The ROOT parser now accepts the bitwise `&` and `|` that `TTreeFormula` supports, with C++ precedence (looser than comparisons, tighter than `&&` and `||`). Its parse errors no longer suggest `&&` and `||` in place of them.
+- `to_python()` renders ROOT's `&&` and `||` as `np.logical_and` and `np.logical_or` instead of the bitwise `&` and `|`, which disagree with them on integers and raise on floats, matching how `!` was already rendered as `np.logical_not`.
+- ROOT's `&&`, `||` and `!` still convert to NumExpr's `&`, `|` and `~`, since NumExpr has no logical operators, but this is now documented as exact only for boolean operands.
+
+### Features
+
+- `formulate.evaluate()` and `AST.evaluate()` compute an expression on arrays, in either syntax. The default `"numpy"` engine works on NumPy and awkward arrays, jagged ones included, with ROOT's per-entry meaning for `Sum$`, `Min$`, `Length$` and indexing; the `"numexpr"` engine hands the expression to NumExpr. See the [evaluation guide](https://formulate.readthedocs.io/latest/guide/evaluation.html).
+- `evaluate()` finds a dotted name such as `jet.pt` either as one key, which is how uproot's `tree.arrays()` names a split object's sub-branches, or, failing that, as a field `pt` inside `jet`, which is how it returns leaf-list branches and unsplit objects; nested dicts and structured arrays work the same way. See [dotted names](https://formulate.readthedocs.io/latest/guide/evaluation.html#dotted-names).
+- A dotted name whose later parts start with a digit, such as LHCb's `header_0.30_cc_asy_PT`, now parses in both syntaxes, as it does in ROOT ([#21](https://github.com/scikit-hep/formulate/issues/21)). `to_python()` refuses it, since Python would read the dot as attribute access.
+- When `formulate.evaluate()` reads a string as NumExpr, its default, and it is not valid NumExpr but is valid ROOT, as a cut such as `a && b` is, the `ParseError` suggests passing `syntax='root'`. It does not where ROOT would read the expression differently from how it was likely meant, as with `^`, a power in ROOT and XOR in NumExpr.
+- A new `numpy` extra, `pip install formulate[numpy]`, installs what the default engine needs. `formulate.extras` imports the optional libraries with an error that says how to install them.
+- Added a public AST inspection API: iterative `AST.walk()`, `AST.functions` returning the canonical function names called in an expression, and `Symbol.is_constant`.
+- `ParseError` now subclasses `SyntaxError` (and survives pickling, dropping the unpicklable `lark_error`), and unknown function, constant, or namespace names now raise `UnknownNameError(ValueError)` carrying the offending `.name`.
+- `from_root()` and `from_numexpr()` accept a keyword-only `variables=` iterable so bare names in `variables` parse as variables rather than constants (e.g. a branch named `pi` or `tau`).
+- `from_root()` and `from_numexpr()` cache parsed ASTs with an LRU cache when `variables` is omitted.
 
 ### Bug fixes
 
@@ -14,8 +34,10 @@ This is a bug-fix and maintenance release. Its only breaking change is that Pyth
 - Zero-argument calls such as `Length$()` raised an internal error.
 - `named_constants` and `unnamed_constants` ignored the indexed expression itself, so `pi[0]` reported no constants.
 - `from_root()` and `from_numexpr()` accepted arbitrary keyword arguments and silently ignored them, turning a typo into a no-op.
-- The ROOT parse-error hints missed a bare `&` or `|` written without surrounding spaces.
+- `to_numexpr()` writes `branch.leaf` as `branch_2e_leaf`, and so silently merged it with a variable really called `branch_2e_leaf` in the same expression. It now raises `ValueError` instead.
 - Converting `TMath::Min`/`TMath::Max` to numexpr reported the internal name (`Function "tmath_min" is not supported`) rather than what was written.
+- Converting an operator a language lacks reported its internal name, such as `Operator "multi_out" is not supported in NumExpr.` for ROOT's `a:b`. It is now named as written, with what it means: `Operator ":" (several outputs)`, `Operator "^" (bitwise XOR)` and `Operator "~" (bitwise NOT)`.
+- `to_python()` refused `log2` (ROOT's `TMath::Log2`), because the Python function table was derived from NumExpr's, which has no `log2`. It now converts to `np.log2`.
 
 ### Improvements
 

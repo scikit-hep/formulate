@@ -27,13 +27,17 @@ ROOT_TO_PYTHON = [
     ("a>=2.0", "(a >= 2.0)"),
     ("a==2.0", "(a == 2.0)"),
     ("a!=2.0", "(a != 2.0)"),
-    # ROOT's logical operators map onto NumPy's bitwise ones
-    ("a&&2.0", "(a & 2.0)"),
-    ("a||2.0", "(a | 2.0)"),
-    # ROOT's logical '!' becomes np.logical_not, not NumPy's bitwise '~'
+    # ROOT's logical operators become NumPy's logical functions, not its
+    # bitwise operators
+    ("a&&2.0", "np.logical_and(a, 2.0)"),
+    ("a||2.0", "np.logical_or(a, 2.0)"),
     ("!bool", "np.logical_not(bool)"),
-    ("a&&b&&c", "((a & b) & c)"),
-    ("a||b||c", "((a | b) | c)"),
+    ("a&&b&&c", "np.logical_and(np.logical_and(a, b), c)"),
+    ("a||b||c", "np.logical_or(np.logical_or(a, b), c)"),
+    # ... while its bitwise ones stay bitwise
+    ("a&4", "(a & 4)"),
+    ("a|4", "(a | 4)"),
+    ("a&4==4", "(a & (4 == 4))"),
     # Unary
     ("+5.0", "(+5.0)"),
     ("-5.0", "(-5.0)"),
@@ -55,7 +59,20 @@ ROOT_TO_PYTHON = [
     ("a-b-c-d", "(((a - b) - c) - d)"),
     ("a*b*c*d", "(((a * b) * c) * d)"),
     ("a/b/c/d", "(((a / b) / c) / d)"),
-    ("!a**b*23/(var||45)", "((np.logical_not((a ** b)) * 23) / (var | 45))"),
+    (
+        "!a**b*23/(var||45)",
+        "((np.logical_not((a ** b)) * 23) / np.logical_or(var, 45))",
+    ),
+]
+
+# (NumExpr source, expected Python serialization)
+NUMEXPR_TO_PYTHON = [
+    # NumExpr's operators are NumPy's, bitwise on integers
+    ("a&b", "(a & b)"),
+    ("a|b", "(a | b)"),
+    ("a^b", "(a ^ b)"),
+    ("~a", "(~a)"),
+    ("~(flags & 4)", "(~(flags & 4))"),
 ]
 
 
@@ -64,7 +81,14 @@ def test_root_to_python(source, expected):
     assert formulate.from_root(source).to_python() == expected
 
 
-@pytest.mark.parametrize("expected", [e for _, e in ROOT_TO_PYTHON])
+@pytest.mark.parametrize(("source", "expected"), NUMEXPR_TO_PYTHON, ids=lambda x: x)
+def test_numexpr_to_python(source, expected):
+    assert formulate.from_numexpr(source).to_python() == expected
+
+
+@pytest.mark.parametrize(
+    "expected", [e for _, e in ROOT_TO_PYTHON] + [e for _, e in NUMEXPR_TO_PYTHON]
+)
 def test_python_output_is_syntactically_valid(expected):
     ast.parse(expected, mode="eval")
 
@@ -112,6 +136,37 @@ def test_logical_not_matches_root_for_every_dtype(values):
     rendered = formulate.from_root("!x").to_python()
     assert rendered == "np.logical_not(x)"
     assert np.array_equal(eval(rendered, {"np": np, "x": values}), values == 0)
+
+
+@pytest.mark.parametrize(
+    ("root_expr", "reference"),
+    [("x&&y", np.logical_and), ("x||y", np.logical_or)],
+)
+@pytest.mark.parametrize(
+    ("x", "y"),
+    [
+        (np.array([0, 1, 2, 4]), np.array([0, 2, 1, 4])),  # '&' gives 0, 0, 0, 4
+        (np.array([0.0, 0.5, 2.0, 4.0]), np.array([0.0, 2.0, 0.0, 4.0])),
+        (np.array([False, True, True, False]), np.array([False, True, False, True])),
+    ],
+    ids=["int", "float", "bool"],
+)
+def test_logical_and_or_match_root_for_every_dtype(root_expr, reference, x, y):
+    """ROOT's '&&' and '||' treat any nonzero number as true; NumPy's '&' and
+    '|' are bitwise, which agrees only on booleans and raises on floats."""
+    rendered = formulate.from_root(root_expr).to_python()
+    result = eval(rendered, {"np": np, "x": x, "y": y})
+    assert np.array_equal(result, reference(x != 0, y != 0))
+
+
+def test_bitwise_operators_stay_bitwise_in_python():
+    flags = np.array([0, 1, 4, 5, 12])
+    for source in ("(flags & 4) != 0", "flags | 2", "~flags"):
+        rendered = formulate.from_numexpr(source).to_python()
+        assert np.array_equal(
+            eval(rendered, {"np": np, "flags": flags}),
+            eval(source, {}, {"flags": flags}),
+        )
 
 
 def test_logical_not_of_a_comparison_is_unchanged_by_the_function_form():

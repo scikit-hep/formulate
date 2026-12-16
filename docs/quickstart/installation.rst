@@ -4,7 +4,8 @@ Installation
 Formulate needs Python 3.11 or newer, and can be installed with pip, with
 conda, or from source. It is a pure-Python package with three small
 dependencies (``lark``, ``hepunits`` and ``ordered-set``); notably, it does
-**not** require ROOT or NumExpr, since it only reads and writes their syntax.
+**not** require ROOT, NumExpr or even NumPy to translate expressions, since it
+only reads and writes their syntax.
 
 Using pip
 ------------------------
@@ -16,13 +17,19 @@ environment:
 
     pip install formulate
 
-Formulate itself never evaluates anything, so it needs neither engine. If you
-want to *run* the NumExpr expressions it writes, the ``numexpr`` extra brings
-that engine along:
+To :doc:`evaluate expressions <../guide/evaluation>` on arrays with
+:func:`formulate.evaluate`, install an engine as well. The ``numpy`` extra is
+enough for the default engine; the ``numexpr`` extra brings NumExpr (and NumPy
+with it), for the ``"numexpr"`` engine or for running the NumExpr expressions
+formulate writes yourself:
 
 .. code-block:: bash
 
+    pip install "formulate[numpy]"
     pip install "formulate[numexpr]"
+
+Jagged arrays additionally need `awkward <https://awkward-array.org/>`_, which
+no extra installs.
 
 ROOT has no such extra, as it is not installable from PyPI; use conda-forge for
 it.

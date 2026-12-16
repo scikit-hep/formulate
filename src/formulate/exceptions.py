@@ -15,18 +15,42 @@ import re
 import lark
 
 
-class ParseError(Exception):
+class ParseError(SyntaxError):
     """Raised when an expression cannot be parsed.
 
     :param message: the human-readable report: where parsing stopped, any
         suggestions, and the underlying lark message.
     :param lark_error: the error raised by lark, kept for programmatic access
-        to details such as the line and column.
+        to details such as the line and column, or ``None`` if the exception
+        was unpickled (lark's errors are not picklable).
     """
 
-    def __init__(self, message: str, lark_error: lark.LarkError):
+    def __init__(self, message: str, lark_error: lark.LarkError | None = None) -> None:
         super().__init__(message)
         self.lark_error = lark_error
+
+    def __reduce__(self) -> tuple[type["ParseError"], tuple[str, None]]:
+        # lark's error objects hold unpicklable parser internals, so drop
+        # lark_error on pickle; the formatted lark message is already in msg.
+        return (type(self), (self.msg, None))
+
+
+class UnknownNameError(ValueError):
+    """Raised when an expression names an unknown function, constant, or namespace.
+
+    :param message: the human-readable error message.
+    :param name: the unknown function, constant, or namespace name.
+    """
+
+    def __init__(self, message: str, name: str) -> None:
+        # Both go into args so the error survives pickling, as it must to
+        # cross from a multiprocessing or dask worker: unpickling calls
+        # cls(*args).
+        super().__init__(message, name)
+        self.name = name
+
+    def __str__(self) -> str:
+        return str(self.args[0])
 
 
 def _build_parse_error(
@@ -50,19 +74,18 @@ def _build_parse_error(
 def debug_root(exp: str, error: lark.LarkError) -> ParseError:
     """Turn a lark failure on a ROOT expression into a :class:`ParseError`.
 
-    Suggests the ROOT spelling of the logical operators when the expression
-    contains the NumExpr one.
+    Suggests ``!`` when the expression contains NumExpr's ``~``, which ROOT
+    does not have. ``&`` and ``|`` are not flagged: ROOT reads them as the
+    bitwise operators they are in NumExpr, so they parse.
 
     :param exp: the expression that failed to parse.
     :param error: the error lark raised for it.
     """
     suggestions = []
-    if re.search(r"(?<!&)&(?!&)", exp):
-        suggestions.append("- Use '&&' instead of '&'.")
-    if re.search(r"(?<!\|)\|(?!\|)", exp):
-        suggestions.append("- Use '||' instead of '|'.")
     if "~" in exp:
-        suggestions.append("- Use '!' instead of '~'.")
+        suggestions.append(
+            "- ROOT has no bitwise '~'. Use '!' if a logical NOT was meant."
+        )
     # A lone ':', so that the '::' of TMath::Sqrt does not trigger this.
     if re.search(r"(?<!:):(?!:)", exp):
         suggestions.append(
@@ -73,7 +96,9 @@ def debug_root(exp: str, error: lark.LarkError) -> ParseError:
     return _build_parse_error(exp, error, suggestions)
 
 
-def debug_numexpr(exp: str, error: lark.LarkError) -> ParseError:
+def debug_numexpr(
+    exp: str, error: lark.LarkError, *, root_hint: str | None = None
+) -> ParseError:
     """Turn a lark failure on a NumExpr expression into a :class:`ParseError`.
 
     Suggests the NumExpr spelling of the logical operators when the expression
@@ -82,8 +107,14 @@ def debug_numexpr(exp: str, error: lark.LarkError) -> ParseError:
 
     :param exp: the expression that failed to parse.
     :param error: the error lark raised for it.
+    :param root_hint: how to read `exp` as ROOT instead, given only if it is
+        valid ROOT syntax; it is then the first suggestion.
     """
     suggestions = []
+    if root_hint is not None:
+        suggestions.append(
+            f"- This is valid ROOT syntax. If it was written for ROOT, {root_hint}."
+        )
     if "&&" in exp or " and " in exp:
         suggestions.append("- Use '&' instead of '&&' or 'and'.")
     if "||" in exp or " or " in exp:

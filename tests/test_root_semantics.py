@@ -78,6 +78,34 @@ def test_dotted_names_survive_the_backends_that_have_them():
     assert expr.to_python() == "(branch.leaf + 1)"
 
 
+@pytest.mark.parametrize("parse", [formulate.from_root, formulate.from_numexpr])
+def test_a_dotted_part_may_start_with_a_digit(parse):
+    """LHCb's isolation tuple tool names branches like `header_0.30_cc_asy_PT`,
+    0.30 being a cone size; ROOT reads that as one branch name
+    (scikit-hep/formulate#21)."""
+    expr = parse("header_0.30_cc_asy_PT * 2")
+    assert expr.variables == {"header_0.30_cc_asy_PT"}
+    assert expr.to_root() == "(header_0.30_cc_asy_PT * 2)"
+    assert expr.to_numexpr() == "(header_5f_0_2e_30_5f_cc_5f_asy_5f_PT * 2)"
+
+
+def test_a_name_python_cannot_spell_is_refused_by_to_python():
+    with pytest.raises(ValueError, match=r'"header_0\.30_cc_asy_PT" cannot be written'):
+        formulate.from_root("header_0.30_cc_asy_PT").to_python()
+
+
+@pytest.mark.parametrize("parse", [formulate.from_root, formulate.from_numexpr])
+def test_to_numexpr_refuses_a_name_spelled_like_an_encoding_in_use(parse):
+    """`branch.leaf` encodes to `branch_2e_leaf`, so with both in one
+    expression NumExpr would read the same array twice."""
+    expr = parse("branch.leaf + branch_2e_leaf")
+    with pytest.raises(ValueError, match=r'"branch\.leaf" and "branch_2e_leaf"'):
+        expr.to_numexpr()
+    # Either on its own is fine, as is any language that can spell the dot.
+    assert parse("branch.leaf + other").to_numexpr() == "(branch_2e_leaf + other)"
+    assert expr.to_root() == "(branch.leaf + branch_2e_leaf)"
+
+
 @pytest.mark.parametrize(
     ("name", "encoded"),
     [

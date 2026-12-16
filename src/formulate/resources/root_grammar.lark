@@ -1,7 +1,8 @@
 # Operator precedence is taken from https://en.cppreference.com/w/cpp/language/operator_precedence.html
 # TTreeFormula/TFormula does not explicitly list precedence, so we assume it follows C++ precedence rules.
-# The bitwise operators &, |, ~ are not supported, and the bitwise operator ^ is interpreted as exponentiation.
-# Shift operators are also not supported.
+# TTreeFormula has the bitwise "&" and "|", with C++ precedence: looser than the comparisons,
+# tighter than "&&" and "||". It has no "~", and reads "^" as exponentiation rather than XOR.
+# Shift operators are not supported.
 
 start: outputs
 
@@ -18,8 +19,14 @@ expression: disjunction
 disjunction: conjunction
            | disjunction "||" conjunction -> or
 
-conjunction: equality
-           | conjunction "&&" equality -> and
+conjunction: bit_or
+           | conjunction "&&" bit_or -> and
+
+bit_or: bit_and
+      | bit_or "|" bit_and -> bitor
+
+bit_and: equality
+       | bit_and "&" equality -> bitand
 
 equality: comparison
         | equality "==" comparison -> eq

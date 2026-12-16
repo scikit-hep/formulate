@@ -6,8 +6,11 @@
 :class:`AST`. Its node types (:class:`Literal`, :class:`Symbol`,
 :class:`UnaryOperator`, :class:`BinaryOperator`, :class:`Matrix` and
 :class:`Call`) are frozen dataclasses that hold *canonical* names rather than
-any one language's spelling: the ROOT ``&&``, the NumExpr ``&`` and the Python
-``&`` all parse to ``BinaryOperator(operator="and", ...)``.
+any one language's spelling: ``TMath::ATan2`` and ``arctan2`` both parse to
+``Call(function="arctan2", ...)``. Where two languages spell *different*
+operations alike, the tree keeps them apart: ROOT's logical ``&&`` parses to
+``BinaryOperator(operator="and", ...)`` and NumExpr's bitwise ``&`` to
+``BinaryOperator(operator="bitand", ...)``.
 
 Rendering that tree back out is the job of :meth:`AST.to_root`,
 :meth:`AST.to_numexpr` and :meth:`AST.to_python`. Each looks its node up in the
@@ -16,21 +19,27 @@ how "this construct has no faithful equivalent here" is expressed, and raises
 ``ValueError`` rather than emitting something subtly different.
 """
 
-import re
+import functools
+import typing
 from abc import ABCMeta, abstractmethod
-from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ordered_set import OrderedSet
 
+from ._evaluation import _Evaluator
+from ._evaluation import evaluate as _evaluate
 from ._traversal import fold
 from .identifiers import (
+    ARITIES,
     CONSTANTS,
     FUNCTION_DISPLAY_NAMES,
     NUMEXPR_CONSTANTS,
     NUMEXPR_FUNCTIONS,
     NUMEXPR_OPERATOR_SYMBOLS,
+    OPERATOR_DISPLAY_NAMES,
+    PYTHON_BINARY_FUNCTIONS,
     PYTHON_CONSTANTS,
     PYTHON_FUNCTIONS,
     PYTHON_OPERATOR_SYMBOLS,
@@ -38,6 +47,7 @@ from .identifiers import (
     ROOT_CONSTANTS,
     ROOT_FUNCTIONS,
     ROOT_OPERATOR_SYMBOLS,
+    _encode_name,
 )
 
 
@@ -50,15 +60,24 @@ class _Backend:
     function_prefix: str = ""
     pow_as_operator: bool = False
     unparenthesized_ops: frozenset[str] = frozenset()
-    # Unary operators written as a function call instead of a symbol, mapped to
-    # the function name. Takes precedence over operator_symbols.
+    # Operators written as a function call instead of a symbol, mapped to the
+    # function name. Take precedence over operator_symbols.
     unary_functions: dict[str, str] = field(default_factory=dict)
+    binary_functions: dict[str, str] = field(default_factory=dict)
     index_format: str | None = (
         "python"  # None = forbidden, "root" = [x][y], "python" = [x,y]
     )
     # Whether a name this backend cannot spell is hex-encoded rather than
     # emitted as written. See `_encode_name`.
     encode_invalid_names: bool = False
+    # Whether a dotted name is emitted as attribute access, which needs every
+    # part of it to be an identifier: `header_0.30_cc_asy_PT` cannot be.
+    attribute_names: bool = False
+    # What to write for each variable instead of its name, if anything. The
+    # NumExpr engine passes every variable under a generated name, so that
+    # nothing it writes can collide with another variable or with a NumExpr
+    # function, whatever the variables are called.
+    names: Mapping[str, str] | None = None
 
 
 _NUMEXPR = _Backend(
@@ -88,29 +107,15 @@ _PYTHON = _Backend(
     function_prefix="np.",
     unparenthesized_ops=frozenset({","}),
     unary_functions=PYTHON_UNARY_FUNCTIONS,
+    binary_functions=PYTHON_BINARY_FUNCTIONS,
+    attribute_names=True,
 )
 
 
-# ROOT branch names are not always identifiers -- `branch.leaf` is one name with
-# a dot in it, not an attribute access -- but NumExpr rejects any expression
-# containing one ("forbidden control characters") and has no quoting syntax to
-# get around it. Uproot has the same problem with C++ classnames and solves it
-# by hex-encoding, so formulate spells names the same way uproot does: a run of
-# characters that cannot appear in an identifier becomes those bytes in hex,
-# wrapped in underscores, making `branch.leaf` into `branch_2e_leaf`.
-#
-# A dot is the only such character that can reach here: `toast` requires every
-# dot-separated part of a symbol to be a Python identifier, so anything else is
-# a parse error long before this. The pattern is still uproot's, so that names
-# encode identically in both packages, which also means underscores are part of
-# a run: `a.b_c` encodes to `a_2e_b_5f_c` rather than to an `a_2e_b_c` that a
-# branch really called `a_2e_b_c` would collide with.
-_ENCODE_RUN = re.compile(r"[^A-Za-z0-9]+")
-
-
-def _encode_name(name: str) -> str:
-    """Hex-encode the parts of `name` that cannot appear in an identifier."""
-    return _ENCODE_RUN.sub(lambda run: f"_{run.group().encode().hex()}_", name)
+def _unsupported_operator(operator: str, backend: _Backend) -> str:
+    """The message for an operator `backend` cannot spell."""
+    display = OPERATOR_DISPLAY_NAMES.get(operator, f'"{operator}"')
+    return f"Operator {display} is not supported in {backend.name}."
 
 
 class AST(metaclass=ABCMeta):
@@ -145,6 +150,11 @@ class AST(metaclass=ABCMeta):
         self, backend: _Backend
     ) -> Callable[..., str]: ...  # pragma: no cover
 
+    @abstractmethod
+    def _evaluator(
+        self, evaluator: _Evaluator
+    ) -> Callable[..., Any]: ...  # pragma: no cover
+
     def __eq__(self, other: object) -> bool:
         """Always raise: expression equality is not something this package answers.
 
@@ -175,13 +185,16 @@ class AST(metaclass=ABCMeta):
     # Unhashable for the same reason: a hash has to agree with an equality that
     # does not exist. `None` rather than a raising method so that the object is
     # honestly not Hashable, as `isinstance(node, Hashable)` reports.
-    __hash__ = None  # type: ignore[assignment]
+    __hash__ = None
 
-    def _walk(self) -> Iterator["AST"]:
+    def walk(self) -> Iterator["AST"]:
         """Yield every node in the tree, parents first and left to right.
 
-        Leaves therefore come out in the order they appear in the expression,
-        which is the order the `variables` family reports them in.
+        The traversal is iterative, so it handles arbitrarily deep trees
+        without hitting Python's recursion limit. Leaves come out in the
+        order they appear in the expression, which is the order
+        :attr:`variables`, :attr:`named_constants`, :attr:`unnamed_constants`
+        and :attr:`functions` report them in.
         """
         stack: list[AST] = [self]
         while stack:
@@ -201,9 +214,16 @@ class AST(metaclass=ABCMeta):
         Named constants have no NumExpr spelling and are substituted by their
         numeric value, so ``pi`` comes back as ``3.141592653589793``.
 
+        NumExpr cannot read a name with a dot in it, so a dotted name such as
+        ROOT's ``branch.leaf`` is hex-encoded, to ``branch_2e_leaf``; see
+        :ref:`issues-dotted-names`.
+
         :raises ValueError: if the expression uses a construct NumExpr has no
             equivalent for, such as array indexing, ``inf``, or the
-            element-wise ``TMath::Min``/``TMath::Max``.
+            element-wise ``TMath::Min``/``TMath::Max``, or if it uses both a
+            dotted name and a name spelled like its encoding, such as
+            ``branch.leaf`` and ``branch_2e_leaf``, which NumExpr could not
+            tell apart.
 
         .. code-block:: pycon
 
@@ -211,13 +231,28 @@ class AST(metaclass=ABCMeta):
             >>> formulate.from_root("TMath::Sqrt(x**2 + y**2)").to_numexpr()
             'sqrt(((x ** 2) + (y ** 2)))'
         """
-        return self._to_backend(_NUMEXPR)
+        source = self._to_backend(_NUMEXPR)
+        names = self.variables
+        for name in names:
+            if "." in name and (encoded := _encode_name(name)) in names:
+                msg = (
+                    f'The names "{name}" and "{encoded}" would both be written '
+                    f'as "{encoded}" in NumExpr. Rename one of them, or use '
+                    f"formulate.evaluate, which keeps them apart."
+                )
+                raise ValueError(msg)
+        return source
+
+    def _to_numexpr_with_names(self, names: Mapping[str, str]) -> str:
+        """NumExpr source in which each variable is written as `names` says."""
+        return self._to_backend(replace(_NUMEXPR, names=names))
 
     def to_root(self) -> str:
         """Render the expression as a ROOT ``TTreeFormula`` string.
 
         :raises ValueError: if the expression uses a construct ROOT has no
-            equivalent for, such as ``^`` used as XOR or NumExpr's ``where``.
+            equivalent for, such as ``^`` used as XOR, the bitwise ``~``, or
+            NumExpr's ``where``.
 
         .. code-block:: pycon
 
@@ -236,7 +271,8 @@ class AST(metaclass=ABCMeta):
 
         :raises ValueError: if the expression uses a construct with no NumPy
             equivalent that can be written as a single name, such as NumExpr's
-            ``contains``.
+            ``contains``, or a dotted name that is not a valid attribute
+            access, such as ``header_0.30_cc_asy_PT``.
 
         .. code-block:: pycon
 
@@ -245,6 +281,31 @@ class AST(metaclass=ABCMeta):
             'np.sqrt(((x ** 2) + (y ** 2)))'
         """
         return self._to_backend(_PYTHON)
+
+    # Any: variables is duck-typed (dict, awkward or structured array), and
+    # the result is whatever array type those inputs produce.
+    def evaluate(
+        self,
+        variables: Any = None,  # noqa: ANN401
+        *,
+        engine: typing.Literal["numpy", "numexpr"] = "numpy",
+    ) -> Any:  # noqa: ANN401
+        """Compute the expression on arrays.
+
+        This is :func:`formulate.evaluate` for an expression that has already
+        been parsed, which is worth doing when the same expression is computed
+        on many batches of data; see there for the parameters, the result and
+        the errors.
+
+        .. code-block:: pycon
+
+            >>> import formulate
+            >>> import numpy as np
+            >>> expression = formulate.from_root("TMath::Sqrt(x**2 + y**2)")
+            >>> expression.evaluate({"x": np.array([3.0]), "y": np.array([4.0])})
+            array([5.])
+        """
+        return _evaluate(self, variables, engine)
 
     @property
     def variables(self) -> OrderedSet[str]:
@@ -261,8 +322,8 @@ class AST(metaclass=ABCMeta):
         """
         return OrderedSet(
             node.name
-            for node in self._walk()
-            if isinstance(node, Symbol) and node.name not in CONSTANTS
+            for node in self.walk()
+            if isinstance(node, Symbol) and not node.is_constant
         )
 
     @property
@@ -280,8 +341,8 @@ class AST(metaclass=ABCMeta):
         """
         return OrderedSet(
             node.name
-            for node in self._walk()
-            if isinstance(node, Symbol) and node.name in CONSTANTS
+            for node in self.walk()
+            if isinstance(node, Symbol) and node.is_constant
         )
 
     @property
@@ -295,7 +356,29 @@ class AST(metaclass=ABCMeta):
             [2, 1.5]
         """
         return OrderedSet(
-            node.value for node in self._walk() if isinstance(node, Literal)
+            node.value for node in self.walk() if isinstance(node, Literal)
+        )
+
+    @property
+    def functions(self) -> OrderedSet[str]:
+        """The functions the expression calls, in order of first appearance.
+
+        Names are canonical rather than as written, so ``TMath::ATan2`` and
+        ``atan2`` both report as ``arctan2``. A function with both a scalar
+        ``TMath::`` form and a per-entry ``$`` form reports the scalar one
+        under an internal name nobody writes, such as ``tmath_min`` for
+        ``TMath::Min`` (``Min$`` is ``min``);
+        :data:`formulate.identifiers.FUNCTION_DISPLAY_NAMES` maps these to
+        how they are written.
+
+        .. code-block:: pycon
+
+            >>> import formulate
+            >>> list(formulate.from_root("TMath::Sqrt(x**2 + TMath::Abs(y))").functions)
+            ['sqrt', 'abs']
+        """
+        return OrderedSet(
+            node.function for node in self.walk() if isinstance(node, Call)
         )
 
 
@@ -311,21 +394,60 @@ class Literal(AST):
     def _format(self, *_parts: str) -> str:
         return str(self.value)
 
-    def _serializer(self, _backend: _Backend) -> Callable[..., str]:
+    def _serializer(self, backend: _Backend) -> Callable[..., str]:
+        # Keep the base parameter name to satisfy LSP (ty's override check).
+        del backend
         text = repr(self.value)
         return lambda: text
+
+    def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:
+        value = evaluator.literal(self.value)
+        return lambda: value
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Symbol(AST):
     """A value referred to by name: a variable, or a named constant.
 
-    Constants are held under their canonical name (``pi``, ``exp1``) and are
-    exactly those names that appear in
-    :data:`formulate.identifiers.CONSTANTS`; every other name is a variable.
+    Constants are held under their canonical name (``pi``, ``exp1``) with
+    ``is_constant=True``; every other symbol is a variable with
+    ``is_constant=False``. A variable may share a name with a constant in
+    :data:`formulate.identifiers.CONSTANTS` when that name was listed in
+    ``variables`` when parsing.
+
+    ``bare_name`` is the identifier a constant was written as, if it was
+    written as a bare name (``tau`` or ``twopi`` for ``tau``), and None if it
+    was written as a call such as ``TMath::TwoPi()``, or is a variable. It
+    records only whether the constant could have been meant as a variable of
+    that name, which :func:`formulate.evaluate` refuses to guess; nothing
+    else reads it, and every rendering uses the canonical name.
     """
 
     name: str
+    bare_name: str | None = field(default=None, repr=False, kw_only=True)
+    is_constant: bool = field(default=False, repr=False, kw_only=True)
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        bare_name: str | None = None,
+        is_constant: bool | None = None,
+    ) -> None:
+        object.__setattr__(self, "name", name)
+        object.__setattr__(self, "bare_name", bare_name)
+        object.__setattr__(
+            self,
+            "is_constant",
+            name in CONSTANTS if is_constant is None else is_constant,
+        )
+
+    def __repr__(self) -> str:
+        # A variable that shares a constant's name prints and renders like
+        # the constant, so the repr is the one place to tell them apart.
+        if not self.is_constant and self.name in CONSTANTS:
+            return f"Symbol(name={self.name!r}, is_constant=False)"
+        return f"Symbol(name={self.name!r})"
 
     def _children(self) -> Sequence[AST]:
         return ()
@@ -335,7 +457,7 @@ class Symbol(AST):
 
     def _serializer(self, backend: _Backend) -> Callable[..., str]:
         text = self.name
-        if self.name in CONSTANTS:
+        if self.is_constant:
             const = backend.constants.get(self.name)
             if const is None:
                 msg = f'Constant "{self.name}" is not supported in {backend.name}.'
@@ -346,9 +468,27 @@ class Symbol(AST):
                 # unary minus, so the sign would escape the exponent and
                 # ``eminus ** 2`` would come out negative.
                 text = f"({text})"
-        elif backend.encode_invalid_names and "." in self.name:
-            text = _encode_name(self.name)
+        elif backend.names is not None:
+            text = backend.names[self.name]
+        elif "." in self.name:
+            if backend.encode_invalid_names:
+                text = _encode_name(self.name)
+            elif backend.attribute_names and not all(
+                part.isidentifier() for part in self.name.split(".")
+            ):
+                msg = (
+                    f'The name "{self.name}" cannot be written in '
+                    f"{backend.name}, where a dot is attribute access."
+                )
+                raise ValueError(msg)
         return lambda: text
+
+    def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:
+        # Every constant has a value in every engine, and every variable was
+        # bound before evaluation started, so neither lookup can miss.
+        table = evaluator.constants if self.is_constant else evaluator.values
+        value = table[self.name]
+        return lambda: value
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -356,8 +496,9 @@ class UnaryOperator(AST):
     """An operation with a single operand.
 
     ``operator`` is one of the canonical names in
-    :data:`formulate.identifiers.UNARY_OPERATORS`: ``"pos"``, ``"neg"``, or
-    ``"inv"`` for the logical NOT written ``!`` in ROOT and ``~`` in NumExpr.
+    :data:`formulate.identifiers.UNARY_OPERATORS`: ``"pos"``, ``"neg"``,
+    ``"inv"`` for ROOT's logical NOT ``!``, or ``"bitnot"`` for NumExpr's
+    bitwise inversion ``~``.
     """
 
     operator: str
@@ -375,9 +516,12 @@ class UnaryOperator(AST):
             return lambda operand: f"{name}({operand})"
         symbol = backend.operator_symbols.get(self.operator)
         if symbol is None:
-            msg = f'Operator "{self.operator}" is not supported in {backend.name}.'
-            raise ValueError(msg)
+            raise ValueError(_unsupported_operator(self.operator, backend))
         return lambda operand: f"({symbol}{operand})"
+
+    def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:
+        # Every engine implements every operator.
+        return evaluator.operators[self.operator]
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -386,7 +530,7 @@ class BinaryOperator(AST):
 
     ``operator`` is one of the canonical names in
     :data:`formulate.identifiers.BINARY_OPERATORS` — ``"add"``, ``"lt"``,
-    ``"and"`` and so on — never a backend's spelling of it.
+    ``"and"``, ``"bitand"`` and so on — never a backend's spelling of it.
     """
 
     operator: str
@@ -400,16 +544,34 @@ class BinaryOperator(AST):
         return f"{self.operator}({parts[0]}, {parts[1]})"
 
     def _serializer(self, backend: _Backend) -> Callable[..., str]:
+        if (function := backend.binary_functions.get(self.operator)) is not None:
+            name = f"{backend.function_prefix}{function}"
+            return lambda left, right: f"{name}({left}, {right})"
         symbol = backend.operator_symbols.get(self.operator)
         if symbol is None:
-            msg = f'Operator "{self.operator}" is not supported in {backend.name}.'
-            raise ValueError(msg)
+            raise ValueError(_unsupported_operator(self.operator, backend))
         # A comma is punctuation rather than an operator: it hugs the operand on
         # its left, so it renders as ``x, y`` and not as ``x , y``.
         separator = f"{symbol} " if symbol == "," else f" {symbol} "
         if symbol in backend.unparenthesized_ops:
             return lambda left, right: f"{left}{separator}{right}"
         return lambda left, right: f"({left}{separator}{right})"
+
+    def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:
+        if self.operator == "multi_out":
+            # ROOT's `a:b:c` is several results rather than an operation, and
+            # the grammar nests it to the left, so a chain becomes one flat
+            # tuple instead of pairs inside pairs.
+            if getattr(self.left, "operator", None) == "multi_out":
+                return lambda outputs, right: (*outputs, right)
+            return lambda left, right: (left, right)
+        # Every engine implements every operator.
+        return evaluator.operators[self.operator]
+
+
+def _is_integer_literal(node: AST) -> typing.TypeGuard[Literal]:
+    """Whether `node` is a literal integer, as an index must be."""
+    return isinstance(node, Literal) and isinstance(node.value, int)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -443,6 +605,36 @@ class Matrix(AST):
             return var_str + "[" + ", ".join(indices) + "]"
 
         return build
+
+    def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:
+        # An index that varies from entry to entry, such as ROOT's
+        # `arr[n - 1]`, selects a different element in every row, which plain
+        # indexing cannot express; only fixed positions are supported.
+        for index in self.indices:
+            if _is_integer_literal(index) and index.value >= 0:
+                continue
+            # Only ROOT can index, so its spelling is the one written, without
+            # the parentheses ROOT renders every operator in. Anything else,
+            # such as `(x + 1)[0]`, can start with one that does not enclose
+            # all of it.
+            written = index.to_root()
+            if isinstance(index, (UnaryOperator, BinaryOperator)):
+                written = written[1:-1]
+            # The parser reads `-1` as a negation of `1`, but a literal built
+            # directly can be negative too.
+            if _is_integer_literal(index) or (
+                isinstance(index, UnaryOperator)
+                and index.operator == "neg"
+                and _is_integer_literal(index.operand)
+            ):
+                written = f"{written}; negative indices are not supported"
+            msg = (
+                f"Only non-negative integer literals can be used as indices in "
+                f"{evaluator.name}, not {written}."
+            )
+            raise ValueError(msg)
+        # The node itself, for the error to name what was being indexed.
+        return functools.partial(evaluator.index, self)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -482,3 +674,28 @@ class Call(AST):
             raise ValueError(msg)
         name = f"{backend.function_prefix}{function_str}"
         return lambda *args: f"{name}({', '.join(args)})"
+
+    def _check_arity(self) -> None:
+        """Raise unless the call has as many arguments as its function takes.
+
+        Every engine checks this before computing anything; see
+        :data:`~formulate.identifiers.ARITIES` for why.
+        """
+        expected = ARITIES[self.function]
+        if len(self.arguments) != expected:
+            display = FUNCTION_DISPLAY_NAMES.get(self.function, self.function)
+            plural = "" if expected == 1 else "s"
+            msg = (
+                f'Function "{display}" takes {expected} argument{plural}, not '
+                f"{len(self.arguments)}."
+            )
+            raise ValueError(msg)
+
+    def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:
+        function = evaluator.functions.get(self.function)
+        if function is None:
+            display = FUNCTION_DISPLAY_NAMES.get(self.function, self.function)
+            msg = f'Function "{display}" is not supported in {evaluator.name}.'
+            raise ValueError(msg)
+        self._check_arity()
+        return function

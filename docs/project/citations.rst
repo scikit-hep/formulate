@@ -65,9 +65,10 @@ up-to-date version of this, and covers the other packages in the project.
 Citing what formulate converts *to*
 ----------------------------------------------
 
-formulate translates expressions; the evaluation is done by something else. If
+formulate translates expressions; the evaluation is done by something else,
+even through :func:`formulate.evaluate`. If
 the analysis you are describing leaned on that engine's behaviour, cite it as
 well — `ROOT <https://root.cern/>`_ or
 `NumExpr <https://numexpr.readthedocs.io/>`_ as appropriate, and
 `NumPy <https://numpy.org/citing-numpy/>`_ for :meth:`~formulate.AST.AST.to_python`
-output.
+output or the default evaluation engine.

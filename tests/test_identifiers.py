@@ -10,11 +10,14 @@ parser so that a broken entry fails loudly.
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pytest
 
 import formulate
 from formulate.identifiers import (
+    ARITIES,
     BINARY_OPERATORS,
     CONSTANTS,
     CONSTANTS_ALIASES,
@@ -24,9 +27,12 @@ from formulate.identifiers import (
     NUMEXPR_CONSTANTS,
     NUMEXPR_FUNCTIONS,
     NUMEXPR_OPERATOR_SYMBOLS,
+    OPERATOR_DISPLAY_NAMES,
+    PYTHON_BINARY_FUNCTIONS,
     PYTHON_CONSTANTS,
     PYTHON_FUNCTIONS,
     PYTHON_OPERATOR_SYMBOLS,
+    PYTHON_UNARY_FUNCTIONS,
     ROOT_CONSTANTS,
     ROOT_FUNCTIONS,
     ROOT_OPERATOR_SYMBOLS,
@@ -90,6 +96,57 @@ def test_unary_and_binary_operator_names_do_not_overlap():
     assert not UNARY_OPERATORS & BINARY_OPERATORS
 
 
+def test_every_operator_a_backend_lacks_has_a_display_name():
+    """An error naming such an operator should not show its internal name,
+    such as "multi_out", and only those operators can be named in one."""
+    function_operators = set(PYTHON_UNARY_FUNCTIONS) | set(PYTHON_BINARY_FUNCTIONS)
+    unsupported = set()
+    for backend, symbols in BACKEND_OPERATORS.items():
+        spelled = set(symbols) | (function_operators if backend == "python" else set())
+        unsupported |= (UNARY_OPERATORS | BINARY_OPERATORS) - spelled
+    assert set(OPERATOR_DISPLAY_NAMES) == unsupported
+
+
+@pytest.mark.parametrize(
+    ("convert", "expected"),
+    [
+        (
+            lambda: formulate.from_root("a:b").to_numexpr(),
+            'Operator ":" (several outputs) is not supported in NumExpr.',
+        ),
+        (
+            lambda: formulate.from_numexpr("a^b").to_root(),
+            'Operator "^" (bitwise XOR) is not supported in ROOT.',
+        ),
+        (
+            lambda: formulate.from_numexpr("~a").to_root(),
+            'Operator "~" (bitwise NOT) is not supported in ROOT.',
+        ),
+        (
+            lambda: formulate.evaluate(
+                "a:b", {"a": [1], "b": [2]}, syntax="root", engine="numexpr"
+            ),
+            'Operator ":" (several outputs) is not supported in NumExpr.',
+        ),
+    ],
+)
+def test_unsupported_operators_are_named_as_written(convert, expected):
+    with pytest.raises(ValueError, match=f"^{re.escape(expected)}$"):
+        convert()
+
+
+def test_python_function_operators_have_the_right_arity():
+    assert set(PYTHON_UNARY_FUNCTIONS) <= UNARY_OPERATORS
+    assert set(PYTHON_BINARY_FUNCTIONS) <= BINARY_OPERATORS
+
+
+def test_python_function_operators_are_absent_from_the_symbol_table():
+    """The function tables take precedence, so a symbol for the same operator
+    would be dead and misleading."""
+    function_operators = set(PYTHON_UNARY_FUNCTIONS) | set(PYTHON_BINARY_FUNCTIONS)
+    assert not function_operators & set(PYTHON_OPERATOR_SYMBOLS)
+
+
 @pytest.mark.parametrize(("alias", "target"), sorted(FUNCTION_ALIASES.items()))
 def test_function_aliases_point_at_a_real_function(alias, target):
     assert target in FUNCTIONS
@@ -105,6 +162,12 @@ def test_constant_aliases_point_at_a_real_constant(alias, target):
 @pytest.mark.parametrize("target", sorted(set(CONSTANTS_FUNCTION_ALIASES.values())))
 def test_constant_function_aliases_point_at_a_real_constant(target):
     assert target in CONSTANTS
+
+
+def test_arity_table_only_uses_canonical_names():
+    """Whether it covers what the engines run is checked in test_evaluate.py."""
+    assert set(ARITIES) <= FUNCTIONS
+    assert all(isinstance(count, int) and count > 0 for count in ARITIES.values())
 
 
 def test_function_and_constant_names_do_not_collide():
@@ -146,11 +209,28 @@ def test_functions_accept_any_number_of_arguments(arity):
     )
 
 
-@pytest.mark.parametrize("numpy_name", sorted(set(PYTHON_FUNCTIONS.values())))
+@pytest.mark.parametrize(
+    "numpy_name",
+    sorted(
+        {
+            *PYTHON_FUNCTIONS.values(),
+            *PYTHON_UNARY_FUNCTIONS.values(),
+            *PYTHON_BINARY_FUNCTIONS.values(),
+        }
+    ),
+)
 def test_python_backend_names_exist_in_numpy(numpy_name):
     """Every name the Python backend emits must be a real NumPy attribute,
     otherwise `to_python` produces code that fails with a NameError."""
     assert hasattr(np, numpy_name), f"np.{numpy_name} does not exist"
+
+
+def test_log2_converts_to_python():
+    """NumExpr has no log2, which the Python table used to be derived from."""
+    rendered = formulate.from_root("TMath::Log2(x)").to_python()
+    assert rendered == "np.log2(x)"
+    x = np.array([1.0, 8.0])
+    np.testing.assert_array_equal(eval(rendered, {"np": np, "x": x}), np.log2(x))
 
 
 def test_contains_is_not_offered_by_the_python_backend():
