@@ -153,6 +153,11 @@ def test_functions_property():
         ["length", "sum"]
     )
     assert Call("length", ()).functions == OrderedSet(["length"])
+    # The scalar TMath:: form of a function that also has a $ form reports
+    # under its internal name, as the docstring says.
+    assert formulate.from_root("TMath::Min(a, b) + Min$(c)").functions == OrderedSet(
+        ["tmath_min", "min"]
+    )
 
 
 def test_the_two_parsers_build_the_same_tree_for_shared_syntax():
@@ -171,6 +176,14 @@ def test_symbol_is_a_variable_unless_it_names_a_constant():
     assert Symbol("pi").variables == OrderedSet()
     assert Symbol("pi").named_constants == OrderedSet(["pi"])
     assert Symbol("pi").unnamed_constants == OrderedSet()
+
+
+def test_repr_tells_a_variable_from_the_constant_it_shares_a_name_with():
+    assert repr(Symbol("x")) == "Symbol(name='x')"
+    assert repr(Symbol("pi")) == "Symbol(name='pi')"
+    variable = formulate.from_numexpr("pi", variables=["pi"])
+    assert repr(variable) == "Symbol(name='pi', is_constant=False)"
+    assert str(variable) == str(Symbol("pi"))
 
 
 def test_symbol_is_constant_can_be_overridden():

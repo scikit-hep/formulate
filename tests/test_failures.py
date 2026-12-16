@@ -6,6 +6,8 @@ suggestions attached to it.
 
 from __future__ import annotations
 
+import pickle
+
 import lark
 import pytest
 from hypothesis import assume, given, settings
@@ -20,6 +22,18 @@ from formulate.exceptions import ParseError, UnknownNameError, _build_parse_erro
 def test_unknown_name_error_is_exported_and_subclasses_value_error():
     assert formulate.UnknownNameError is UnknownNameError
     assert issubclass(UnknownNameError, ValueError)
+
+
+def test_unknown_name_error_survives_pickling():
+    with pytest.raises(UnknownNameError) as excinfo:
+        formulate.from_root("unknownfunc(a)")
+    error = excinfo.value
+    restored = pickle.loads(pickle.dumps(error))
+    assert type(restored) is UnknownNameError
+    assert restored.name == "unknownfunc"
+    assert str(restored) == str(error)
+    assert "unknownfunc" in str(error)
+    assert "Unknown function or constant" in str(error)
 
 
 def test_unknown_namespace_raises():

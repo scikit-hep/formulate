@@ -364,7 +364,12 @@ class AST(metaclass=ABCMeta):
         """The functions the expression calls, in order of first appearance.
 
         Names are canonical rather than as written, so ``TMath::ATan2`` and
-        ``atan2`` both report as ``arctan2``.
+        ``atan2`` both report as ``arctan2``. A function with both a scalar
+        ``TMath::`` form and a per-entry ``$`` form reports the scalar one
+        under an internal name nobody writes, such as ``tmath_min`` for
+        ``TMath::Min`` (``Min$`` is ``min``);
+        :data:`formulate.identifiers.FUNCTION_DISPLAY_NAMES` maps these to
+        how they are written.
 
         .. code-block:: pycon
 
@@ -436,6 +441,13 @@ class Symbol(AST):
             "is_constant",
             name in CONSTANTS if is_constant is None else is_constant,
         )
+
+    def __repr__(self) -> str:
+        # A variable that shares a constant's name prints and renders like
+        # the constant, so the repr is the one place to tell them apart.
+        if not self.is_constant and self.name in CONSTANTS:
+            return f"Symbol(name={self.name!r}, is_constant=False)"
+        return f"Symbol(name={self.name!r})"
 
     def _children(self) -> Sequence[AST]:
         return ()

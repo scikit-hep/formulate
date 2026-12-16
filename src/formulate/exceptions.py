@@ -37,8 +37,14 @@ class UnknownNameError(ValueError):
     """
 
     def __init__(self, message: str, name: str) -> None:
-        super().__init__(message)
+        # Both go into args so the error survives pickling, as it must to
+        # cross from a multiprocessing or dask worker: unpickling calls
+        # cls(*args).
+        super().__init__(message, name)
         self.name = name
+
+    def __str__(self) -> str:
+        return str(self.args[0])
 
 
 def _build_parse_error(
