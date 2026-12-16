@@ -216,8 +216,8 @@ bit in either. The engines differ in the following places:
   ``"numexpr"`` engine computes ``inf`` and ``nan`` silently.
 
 If an expression applies logical operators to numbers, or does arithmetic on
-booleans, compare explicitly (``n != 0``, ``where(a > 1, 1, 0)``) or use the
-default ``"python"`` engine.
+booleans, compare explicitly (``n != 0``, ``where(a > 1, 1, 0)``) or, for
+ROOT-syntax expressions, use the default ``"python"`` engine.
 
 .. _issues-engine-types:
 
@@ -253,9 +253,10 @@ NumExpr's fixed type set (``bool``, ``int32``, ``int64``, ``float32``,
 * **Complex numbers.** ``complex(f32, f32)`` is ``complex64`` in
   ``engine="python"`` and ``complex128`` in ``engine="numexpr"``. ``abs`` of a
   complex number is real in ``engine="python"`` and complex with zero imaginary
-  part in ``engine="numexpr"``. ``real``, ``imag`` and ``conj`` keep their
-  argument's type in ``engine="python"`` (following NumPy), whereas
-  ``engine="numexpr"`` converts the argument to complex first. Complex ordering
+  part in ``engine="numexpr"``. ``real``, ``imag`` and ``conj`` follow NumPy in
+  ``engine="python"`` (keeping their argument's type, except ``conj(bool)``,
+  which returns ``int8``), whereas ``engine="numexpr"`` converts the argument
+  to complex first. Complex ordering
   (``<``, ``>``, ``<=``, ``>=``) works lexicographically in ``engine="python"``
   and raises ``NotImplementedError`` in ``engine="numexpr"``.
 * **Containers.** ``engine="python"`` returns a bare variable untouched,

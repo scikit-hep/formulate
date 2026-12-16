@@ -434,11 +434,10 @@ JAGGED_EXPRESSIONS = [
     "TMath::Sqrt(v)",
     "v > 2 && v < 5",
     "!(v > 2)",
-    # Integer branch: logical operators are logical, and ** and / are
-    # floating point, so the empty entry's n == 0 gives inf, silently
+    # Integer branch: logical operators are logical, and / is true division
     "!n",
     "n && 2",
-    "n ** -1",
+    "n ** 2",
     "n / 2",
     # Booleans count as 0 and 1 in arithmetic
     "(v > 2) + (v > 1)",

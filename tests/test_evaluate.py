@@ -839,7 +839,7 @@ def test_variables_contract_reads_only_needed_keys(engine):
         allowed_getitem={"x", "y"},
     )
     np.testing.assert_allclose(
-        formulate.evaluate("x + y", variables, engine=engine), X + Y
+        formulate.evaluate("x + x + y", variables, engine=engine), X + X + Y
     )
     assert variables.getitem_calls == ["x", "y"]
     assert variables.contains_calls == []
