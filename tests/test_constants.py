@@ -110,7 +110,7 @@ def test_root_and_numexpr_constants_hold_the_same_value(canonical, root_repr):
 
 @pytest.mark.parametrize(("canonical", "root_repr"), sorted(ROOT_CONSTANTS.items()))
 def test_evaluated_constant_matches_root(canonical, root_repr):
-    """Including inf and nan, which only the NumPy engine can produce."""
+    """Including inf and nan, which only the Python engine can produce."""
     assert_same_value(
         root_eval(root_repr),
         float(formulate.evaluate(root_repr, syntax="root")),
@@ -257,7 +257,7 @@ def test_translated_expression_evaluates_the_same_in_root_and_python(expr):
     )
 
 
-@pytest.mark.parametrize("engine", ["numpy", "numexpr"])
+@pytest.mark.parametrize("engine", ["python", "numexpr"])
 @pytest.mark.parametrize("expr", SHARED_EXPRESSIONS, ids=lambda x: x)
 def test_evaluated_expression_matches_root(expr, engine):
     assert_same_value(
@@ -387,7 +387,7 @@ def test_modulo_disagrees_between_root_and_numexpr(
     ) == pytest.approx(expected_numexpr)
 
     # ... and evaluate, with either engine, computes NumExpr's
-    for engine in ("numpy", "numexpr"):
+    for engine in ("python", "numexpr"):
         assert formulate.evaluate(
             "a%b", {"a": a, "b": b}, syntax="root", engine=engine
         ) == pytest.approx(expected_numexpr)
@@ -434,11 +434,10 @@ JAGGED_EXPRESSIONS = [
     "TMath::Sqrt(v)",
     "v > 2 && v < 5",
     "!(v > 2)",
-    # Integer branch: logical operators are logical, and ** and / are
-    # floating point, so the empty entry's n == 0 gives inf, silently
+    # Integer branch: logical operators are logical, and / is true division
     "!n",
     "n && 2",
-    "n ** -1",
+    "n ** 2",
     "n / 2",
     # Booleans count as 0 and 1 in arithmetic
     "(v > 2) + (v > 1)",
@@ -510,7 +509,7 @@ NUMEXPR_JAGGED_EXPRESSIONS = [
 
 @pytest.mark.parametrize(
     ("expr", "engine"),
-    [(expr, "numpy") for expr in JAGGED_EXPRESSIONS]
+    [(expr, "python") for expr in JAGGED_EXPRESSIONS]
     + [(expr, "numexpr") for expr in NUMEXPR_JAGGED_EXPRESSIONS],
 )
 def test_evaluate_matches_ttreeformula_on_jagged_branches(expr, engine, jagged_tree):
@@ -544,9 +543,25 @@ def test_division_by_zero_differs_from_root(jagged_tree):
     expected_root = [[1 / 3], [0.0], [0.5]]
     assert ttree_instances(jagged_tree, "1 / n") == expected_root
     data = {"n": np.array([len(entry) for entry in JAGGED_ENTRIES], dtype=np.int32)}
-    for engine in ("numpy", "numexpr"):
-        result = formulate.evaluate("1 / n", data, syntax="root", engine=engine)
-        assert result.tolist() == [1 / 3, math.inf, 0.5]
+    with pytest.warns(RuntimeWarning, match="divide by zero"):
+        result = formulate.evaluate("1 / n", data, syntax="root", engine="python")
+    assert result.tolist() == [1 / 3, math.inf, 0.5]
+    result = formulate.evaluate("1 / n", data, syntax="root", engine="numexpr")
+    assert result.tolist() == [1 / 3, math.inf, 0.5]
+
+
+def test_negative_integer_power_matches_root(jagged_tree):
+    """ROOT computes `n ** -1` in double (giving inf for n == 0), and the
+    Python engine matches it via ToFloat while preserving NumPy's warning."""
+    expected = ttree_instances(jagged_tree, "n ** -1")
+    data = {"n": np.array([len(entry) for entry in JAGGED_ENTRIES], dtype=np.int32)}
+    with pytest.warns(RuntimeWarning, match="divide by zero"):
+        got = as_instances(
+            formulate.evaluate("n ** -1", data, syntax="root", engine="python")
+        )
+    assert len(got) == len(expected)
+    for entry, ((a,), (b,)) in enumerate(zip(expected, got, strict=True)):
+        assert_same_value(a, b, f"'n ** -1', entry {entry}")
 
 
 # --- evaluate() on doubly nested and multi-dimensional branches ---
@@ -610,7 +625,7 @@ NUMEXPR_NESTED_EXPRESSIONS = [
 
 @pytest.mark.parametrize(
     ("expr", "engine"),
-    [(expr, "numpy") for expr in NESTED_EXPRESSIONS]
+    [(expr, "python") for expr in NESTED_EXPRESSIONS]
     + [(expr, "numexpr") for expr in NUMEXPR_NESTED_EXPRESSIONS],
 )
 def test_evaluate_matches_ttreeformula_on_nested_branches(expr, engine, nested_tree):
@@ -656,9 +671,12 @@ def unsigned_tree():
     return tree
 
 
-@pytest.mark.parametrize("engine", ["numpy", "numexpr"])
+@pytest.mark.parametrize("engine", ["python", "numexpr"])
 @pytest.mark.parametrize("expr", ["u - 1", "u - 5", "-u", "u * 2", "u / 2"])
 def test_evaluated_unsigned_branch_matches_root(expr, engine, unsigned_tree):
+    """ROOT computes in double, so an unsigned branch can go negative. The
+    Python engine reads it as float64 in ROOT syntax, and the NumExpr engine
+    widens uint32 to int64."""
     data = {"u": np.array(UNSIGNED_VALUES, dtype=np.uint32)}
     expected = [value for (value,) in ttree_instances(unsigned_tree, expr)]
     got = formulate.evaluate(expr, data, syntax="root", engine=engine)
@@ -758,7 +776,7 @@ def test_ttreeformula_has_no_bitwise_not(flags_tree):
         formulate.from_numexpr("~flags").to_root()
 
 
-@pytest.mark.parametrize("engine", ["numpy", "numexpr"])
+@pytest.mark.parametrize("engine", ["python", "numexpr"])
 @pytest.mark.parametrize(
     ("expr", "syntax"),
     [(expr, "numexpr") for expr in BIT_MASKS_NUMEXPR]
@@ -774,7 +792,7 @@ def test_evaluated_bit_mask_matches_root(expr, syntax, engine, flags_tree):
 
 @pytest.mark.parametrize("expr", ["flags && 4", "flags || 0", "!flags"])
 def test_evaluated_logical_operators_on_integers(expr, flags_tree):
-    """The NumPy engine computes ROOT's logical operators as ROOT does; the
+    """The Python engine computes ROOT's logical operators as ROOT does; the
     NumExpr engine runs NumExpr's bitwise ones, as documented."""
     data = {"flags": np.array(FLAG_VALUES, dtype=np.int64)}
     expected = tree_eval(expr, flags_tree)
@@ -873,7 +891,7 @@ def dotted_arrays():
         "header_0.30_cc_asy_PT + jet.pt",
     ],
 )
-@pytest.mark.parametrize("engine", ["numpy", "numexpr"])
+@pytest.mark.parametrize("engine", ["python", "numexpr"])
 def test_dotted_names_match_ttreeformula(expr, engine, dotted_tree):
     expected = ttree_instances(dotted_tree, expr)
     got = as_instances(

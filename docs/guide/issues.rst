@@ -146,7 +146,7 @@ The two evaluation engines do not accept or compute the same things
 **They support different expressions.** The ``"numexpr"`` engine evaluates
 what :meth:`~formulate.AST.AST.to_numexpr` renders, so anything that does not
 convert to NumExpr -- indexing, ``Length$``, ``a:b``, ``TMath::Min`` -- is
-refused. The ``"numpy"`` engine has no equivalent for the ROOT-only ``TMath``
+refused. The ``"python"`` engine has no equivalent for the ROOT-only ``TMath``
 functions or for NumExpr's ``contains``, which the ``"numexpr"`` engine does
 run. This is intended: each engine does what its library can do faithfully, and raises
 ``ValueError`` for the rest.
@@ -155,8 +155,8 @@ run. This is intended: each engine does what its library can do faithfully, and 
 reduction (``sum``, ``prod``, ``min``, ``max``, or ROOT's ``Sum$``, ``Min$`` and
 ``Max$``) has to be the outermost operation: ``sum(x * 2)`` works, while
 ``sum(x) + 1`` or ``Sum$(v) > 2`` raises ``ValueError`` and suggests the
-``"numpy"`` engine. NumExpr computes the reduction's argument, and the reduction
-itself is the ``"numpy"`` engine's, so it gives the same result from either
+``"python"`` engine. NumExpr computes the reduction's argument, and the reduction
+itself is the ``"python"`` engine's, so it gives the same result from either
 engine: one value per entry of a 2-D, jagged or nested array, booleans counted,
 missing values skipped, and an empty array or entry reduced as ROOT reduces
 one:
@@ -170,19 +170,19 @@ one:
 expression with Python's own parser, which allows only so many nested
 parentheses, and :meth:`~formulate.AST.AST.to_numexpr` writes every operation
 in parentheses of its own. A sum of a couple of hundred terms is already too
-deep; the ``"numexpr"`` engine then raises ``ValueError``, and the ``"numpy"``
+deep; the ``"numexpr"`` engine then raises ``ValueError``, and the ``"python"``
 engine, which has no such limit, is the way out.
 
-**They can compute different results.** The ``"numpy"`` engine fixes the
-meaning of the operators ROOT and NumExpr spell differently, so an expression
-means the same thing whichever syntax it was written in. The ``"numexpr"``
-engine leaves the expression to NumExpr, which has its own rules. The bitwise
-operators of NumExpr syntax agree, since there both engines run NumExpr's
-own: ``&``, ``|``, ``^`` and ``~`` are bitwise on integers and logical on
-booleans, and ``(flags & 4) != 0`` tests a bit in either. The engines differ
-in three places, the last two in either syntax:
+**They can compute different results.** The ``"python"`` engine dispatches
+through Python's :mod:`operator` module and NumPy ufuncs, with one ROOT-syntax
+rule: integers and booleans are read as floating-point numbers in arithmetic
+and function arguments. The ``"numexpr"`` engine leaves the expression
+to NumExpr, which has its own rules. The bitwise operators of NumExpr syntax
+agree, since both run bitwise operations: ``&``, ``|``, ``^`` and ``~`` are
+bitwise on integers and logical on booleans, and ``(flags & 4) != 0`` tests a
+bit in either. The engines differ in the following places:
 
-* ROOT's ``&&``, ``||`` and ``!`` are logical in the ``"numpy"`` engine. NumExpr
+* ROOT's ``&&``, ``||`` and ``!`` are logical in the ``"python"`` engine. NumExpr
   has no logical operators, so the ``"numexpr"`` engine runs them as the bitwise
   ``&``, ``|`` and ``~`` (see :ref:`issues-logical-bitwise`), which agree only
   on booleans. On integers ``!n`` is ``-n - 1`` there, and on floating-point
@@ -202,46 +202,77 @@ in three places, the last two in either syntax:
      except NotImplementedError as error:
          print("NotImplementedError:", error)
 
-* Booleans in arithmetic count as 0 and 1 in the ``"numpy"`` engine, as in
-  ROOT. NumExpr adds them as a logical OR, so ``(a > 1) + (b > 1)`` is a
-  boolean there rather than a count, and it has no subtraction or negation of
-  booleans, which raise ``NotImplementedError``. Multiplying a boolean by a
-  number works in both.
-* ``**`` is always computed in floating point in the ``"numpy"`` engine, so
-  ``n ** -1`` is a fraction. NumExpr keeps integers integral and refuses to
-  raise one to a negative integer power.
+* **Integers and booleans in arithmetic (ROOT syntax vs NumExpr syntax).** In
+  **ROOT syntax**, the ``"python"`` engine reads integer and boolean operands
+  of arithmetic, and integer and boolean function arguments, as
+  floating-point numbers, as ``TTreeFormula`` does (see
+  :ref:`what the operators mean <evaluation-operators>`): ``(a > 1) + (b > 1)``
+  counts passed cuts (``0``, ``1``, ``2``), ``-bool`` gives ``-1``/``0``,
+  ``u - 1`` of an unsigned ``0`` is ``-1`` and ``n ** -1`` of an integer is a
+  fraction. In **NumExpr syntax**, the ``"python"`` engine follows native
+  NumPy semantics: ``bool + bool`` is logical OR, ``bool - bool`` and ``-bool``
+  raise ``TypeError``, and integers keep their own type. The ``"numexpr"``
+  engine always uses NumExpr's own rules (``bool + bool`` is logical OR,
+  subtraction and negation of booleans raise ``NotImplementedError``, and
+  narrow and unsigned integers are widened as below). Multiplying a boolean by
+  a number works in both.
+* **Division-by-zero warnings.** The ``"python"`` engine does not suppress
+  NumPy's ``RuntimeWarning`` on division by zero or invalid operations; the
+  ``"numexpr"`` engine computes ``inf`` and ``nan`` silently.
 
 If an expression applies logical operators to numbers, or does arithmetic on
-booleans, compare explicitly (``n != 0``, ``where(a > 1, 1, 0)``) or use the
-default engine.
+booleans, compare explicitly (``n != 0``, ``where(a > 1, 1, 0)``) or, for
+ROOT-syntax expressions, use the default ``"python"`` engine.
 
 .. _issues-engine-types:
 
-**They mostly agree on types, but not everywhere.** Both engines convert
-their inputs to the types NumExpr computes in, and type literals as NumExpr
-does (see :ref:`evaluation-types`), so an expression of one variable gives
-the same type from both. They still differ in a few places:
+**The two engines use different type systems.** The ``"python"`` engine uses
+native Python/NumPy typing (NEP 50), whereas the ``"numexpr"`` engine uses
+NumExpr's fixed type set (``bool``, ``int32``, ``int64``, ``float32``,
+``float64``, ``complex128``):
 
-* An integer combined with a ``float32`` is ``float64`` in the ``"numpy"``
-  engine, which is NumPy's rule, and ``float32`` in NumExpr, which cannot hold
-  every ``int32`` exactly. A boolean is not affected: next to a float it is
-  left as it is, so ``(pt > 20) * pt`` keeps the type of ``pt`` in both.
-* A function NumExpr computes in floating point only gives ``float64`` for a
-  boolean argument in the ``"numpy"`` engine, and ``float32`` in NumExpr.
-* ``abs`` of a complex number is real in the ``"numpy"`` engine, and a complex
-  number with no imaginary part in NumExpr.
-* NumExpr converts the argument of ``real``, ``imag`` and ``conj`` to a
-  complex number first, so ``real(n)`` is ``float64`` there for an integer
-  ``n``, and ``conj(x)`` is ``complex128`` for a floating-point ``x``. The
-  ``"numpy"`` engine keeps the argument's type, but for a boolean argument,
-  where it follows NumPy: ``conj(b)`` is ``int8``, and ``real(b)`` and
-  ``imag(b)`` are booleans, where NumExpr gives ``complex128`` and
-  ``float64``.
-* The ``"numpy"`` engine compares complex numbers with ``<``, ``>``, ``<=``
-  and ``>=`` lexicographically, real part first, which is NumPy's rule;
-  NumExpr has no such comparisons and raises ``NotImplementedError``. ``min``
-  and ``max`` of complex numbers are lexicographic in both engines, since
-  both reduce with NumPy. ROOT has no complex numbers at all.
+* **Float literals and constants.** In ``engine="python"``, float literals and
+  constants such as ``0.5`` and ``pi`` are weakly typed Python floats, so
+  ``pt * 0.5`` and ``pt * pi`` stay ``float32`` for a ``float32`` ``pt``. In
+  ``engine="numexpr"``, float literals and constants are ``float64``, so
+  ``pt * 0.5`` widens to ``float64``, doubling memory usage.
+* **Narrow and unsigned integers.** In ``engine="python"`` with NumExpr
+  syntax, ``int8``, ``int16``, ``uint8``, ``uint16``, ``uint32``, and
+  ``uint64`` keep their native NumPy dtypes (so ``uint32 - 1`` wraps around
+  and ``int8`` can overflow); ROOT syntax computes them as ``float64``. In
+  ``engine="numexpr"``, narrow integers are widened to ``int32`` and
+  ``uint32``/``uint64`` to ``int64``, ``float16`` to ``float32``, and
+  ``complex64`` to ``complex128``.
+* **Floating-point functions.** In ``engine="python"`` with NumExpr syntax,
+  ``abs(int32)`` stays ``int32`` and ufuncs pick NumPy's native return dtypes
+  (in ROOT syntax, integer arguments are converted to ``float64``). In
+  ``engine="numexpr"``, functions such as ``abs``, ``floor``, ``ceil``,
+  ``sqrt`` and ``exp`` convert integer arguments to ``float64`` and boolean
+  arguments to ``float32``.
+* **Integer literals and ``where``.** In ``engine="python"``, scalar
+  expressions such as ``1 + 2`` return Python ``int``, and
+  ``where(c, 1, 0)`` gives NumPy's default integer dtype (``int64``). In
+  ``engine="numexpr"``, integer literals are ``int32`` (or ``int64`` if they do
+  not fit) and scalar results come back as 0-D NumPy arrays.
+* **Mixed ``int32`` and ``float32``.** An ``int32`` combined with a ``float32``
+  is ``float64`` in ``engine="python"`` (NumPy's rule) and ``float32`` in
+  ``engine="numexpr"`` (which cannot hold every ``int32`` exactly).
+* **Complex numbers.** ``complex(f32, f32)`` is ``complex64`` in
+  ``engine="python"`` and ``complex128`` in ``engine="numexpr"``. ``abs`` of a
+  complex number is real in ``engine="python"`` and complex with zero imaginary
+  part in ``engine="numexpr"``. ``real``, ``imag`` and ``conj`` follow NumPy in
+  ``engine="python"`` (keeping their argument's type, except ``conj(bool)``,
+  which returns ``int8``), whereas ``engine="numexpr"`` converts the argument
+  to complex first. Complex ordering
+  (``<``, ``>``, ``<=``, ``>=``) works lexicographically in ``engine="python"``
+  and raises ``NotImplementedError`` in ``engine="numexpr"``.
+* **Containers.** ``engine="python"`` returns a bare variable untouched,
+  preserves pandas ``Series`` (including their index), computes on the
+  elements of a list or tuple rather than concatenating it, accepts NumPy
+  object arrays in elementwise operations (but refuses them in reductions,
+  ``Length$`` and indexing, which NumPy would apply across the entries rather
+  than within each), and allows callable values in ``variables``. ``engine="numexpr"``
+  converts non-awkward containers to NumPy arrays and refuses object arrays.
 
 .. _issues-fixed-size:
 

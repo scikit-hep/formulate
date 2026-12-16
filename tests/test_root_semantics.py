@@ -5,7 +5,7 @@ import re
 import pytest
 
 import formulate
-from formulate.AST import BinaryOperator, Call, Matrix
+from formulate.AST import BinaryOperator, Call, Matrix, ToFloat
 
 # --- TMath::Min / TMath::Max round-trip (issue: both collapsed to Min$/Max$) ---
 
@@ -187,7 +187,9 @@ def test_indexed_power_parses(expr):
     result = formulate.from_root(expr)
     assert isinstance(result, BinaryOperator)
     assert result.operator == "pow"
-    assert isinstance(result.left, Matrix)
+    # ROOT computes in double, so the indexed value is converted to a float.
+    assert isinstance(result.left, ToFloat)
+    assert isinstance(result.left.operand, Matrix)
 
 
 def test_indexed_power_roundtrip():

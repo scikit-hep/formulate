@@ -63,8 +63,8 @@ Pipeline, in order:
    Unknown names raise here. `toast` itself is one `_traversal.fold` call; `_expand` is what
    handles a single parse-tree node, returning the children still to convert plus a builder
    that assembles the AST node from them.
-3. **`AST.py`** — six frozen dataclass node types (`Literal`, `Symbol`, `UnaryOperator`,
-   `BinaryOperator`, `Matrix`, `Call`) plus a `_Backend` descriptor. A node type implements
+3. **`AST.py`** — seven frozen dataclass node types (`Literal`, `Symbol`, `UnaryOperator`,
+   `BinaryOperator`, `Matrix`, `Call`, `ToFloat`) plus a `_Backend` descriptor. A node type implements
    exactly four things: `_children()`, `_format(*parts)` for `str()`,
    `_serializer(backend)`, which returns the builder that joins its already-serialized
    children, and `_evaluator(evaluator)`, the same for computing it (see 5). Every
@@ -89,20 +89,25 @@ Pipeline, in order:
    spelling. A name absent from a backend's table is how "unsupported" is expressed — the
    serializer raises `ValueError` on the `None` lookup.
 5. **`_evaluation.py`** — the engines behind `evaluate`, built on the same nodes. The
-   `"numpy"` engine first calls every node's `_evaluator` over `ast.walk()`, which validates
-   the whole tree (support, `ARITIES`, index literals) before any array work, then `fold`s
-   with the builders, which only apply the operation. Its operator/function tables are built
-   lazily in `_numpy_tables` so importing formulate never imports NumPy. Both engines compute
-   in NumExpr's types: the NumPy engine converts its inputs first (`_widen`), types literals
-   as NumExpr does (`_literal`), and gives float64 for integers in the `FLOATING` functions;
-   `tests/test_evaluate.py` checks the engines agree on result dtypes. The `"numexpr"`
-   engine renders `to_numexpr()` and calls NumExpr (or `ak.numexpr.evaluate` for awkward
-   input). A reduction must be its outermost node: NumExpr computes only the argument, and
-   the NumPy engine's own reduction reduces it, so reductions never differ between the
-   engines. Engine-specific semantics
-   (booleans in arithmetic, empty `Min$`, per-entry reductions) and the places the engines
-   disagree are documented in `docs/guide/evaluation.rst` and `issues.rst`. `extras.py`
-   imports the optional NumPy/NumExpr dependencies with an install hint.
+   `"python"` engine (the default) first calls every node's `_evaluator` over `ast.walk()`,
+   which validates the whole tree (support, `ARITIES`, index literals) before any array work,
+   then `fold`s with the builders, which dispatch through Python's `operator` module and
+   NumPy ufuncs with native Python/NumPy typing (NEP 50 weak scalar typing, preserving pandas
+   `Series`, NumPy `object` arrays, and bare variables untouched). Its tables are built lazily
+   in `_python_tables` so importing formulate never imports NumPy. ROOT computes in double,
+   so `toast` wraps every operand of a ROOT arithmetic operator, and every function argument
+   but `Length$`'s, that could be an integer or a boolean in a `ToFloat` node; the Python
+   engine converts integers to `float64` and booleans to `float32` there. It is a node, not a
+   flag, so it shows in `str()` and a tree that computes differently looks different; every
+   `to_*` renders it as its operand. The `"numexpr"` engine renders
+   `to_numexpr()` and calls NumExpr (or `ak.numexpr.evaluate` for awkward input) with
+   NumExpr's own typing. A reduction must be its outermost node: NumExpr computes only the
+   argument, and the Python engine's own reduction reduces it, so reductions never differ
+   between the engines. Both engines only call `__contains__` and `__getitem__` on
+   `variables` for the names the expression needs. Engine-specific semantics (booleans in
+   arithmetic, empty `Min$`, per-entry reductions, typing differences) are documented in
+   `docs/guide/evaluation.rst` and `issues.rst`. `extras.py` imports the optional
+   NumPy/NumExpr dependencies with an install hint.
 
 Cutting across all of it, `_traversal.py` holds the single bottom-up walk stages 2, 3 and 5
 are built on. It is underscore-prefixed because unlike the modules above it names no part of

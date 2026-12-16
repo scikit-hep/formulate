@@ -24,7 +24,7 @@ or install formulate with the '{extra}' extra:
 
 
 def numpy() -> ModuleType:
-    """Import and return NumPy, which the default ``"numpy"`` engine runs on.
+    """Import and return NumPy, which the default ``"python"`` engine runs on.
 
     :raises ModuleNotFoundError: if NumPy is not installed.
     """
