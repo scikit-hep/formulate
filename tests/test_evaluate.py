@@ -848,14 +848,15 @@ def test_variables_contract_reads_only_needed_keys(engine):
 @pytest.mark.parametrize("engine", _evaluation.ENGINES)
 def test_variables_contract_checks_bare_constants_with_contains_only(engine):
     variables = _StrictVariables(
-        {"x": X, "unused": N},
-        allowed_getitem={"x"},
+        {"x": X, "y": Y, "unused": N},
+        allowed_getitem={"x", "y"},
         allowed_contains={"pi"},
     )
     np.testing.assert_allclose(
-        formulate.evaluate("pi * x", variables, engine=engine), np.pi * X
+        formulate.evaluate("pi * x + pi * y", variables, engine=engine),
+        np.pi * X + np.pi * Y,
     )
-    assert variables.getitem_calls == ["x"]
+    assert variables.getitem_calls == ["x", "y"]
     assert variables.contains_calls == ["pi"]
 
 
@@ -1583,6 +1584,8 @@ ROOT_BOOLEAN_ARITHMETIC = [
     ("(a > 1) + (b > 1) == 2", [False, False, True]),
     ("(a > 1) - (b > 1)", [-1, 1, 0]),
     ("(a > 1) * (b > 1)", [0, 0, 1]),
+    ("(a > 1) / (b >= 0)", [0.0, 1.0, 1.0]),
+    ("(a > 1) % (b >= 0)", [0, 0, 0]),
     ("(a > 1) / 2", [0.0, 0.5, 0.5]),
     ("(a > 1) % 2", [0, 1, 1]),
     ("-(a > 1)", [0, -1, -1]),
@@ -1612,6 +1615,27 @@ def test_root_syntax_booleans_count_as_numbers_in_awkward_arithmetic():
         [],
         [-1, -1],
     ]
+
+
+def test_root_syntax_booleans_preserve_pandas_series_index():
+    pd = pytest.importorskip("pandas")
+    index = [10, 20, 30]
+    frame = pd.DataFrame({"a": A, "b": B}, index=index)
+    result = python_engine("(a > 1) + (b > 1)", frame, "root")
+    assert isinstance(result, pd.Series)
+    assert list(result.index) == index
+    np.testing.assert_array_equal(result.to_numpy(), [1, 1, 2])
+
+
+def test_from_root_flag_does_not_leak_into_ast_representations():
+    for expression in ("a + b", "-a"):
+        root_ast = formulate.from_root(expression)
+        numexpr_ast = formulate.from_numexpr(expression)
+        assert repr(root_ast) == repr(numexpr_ast)
+        assert str(root_ast) == str(numexpr_ast)
+        assert root_ast.to_root() == numexpr_ast.to_root()
+        assert root_ast.to_numexpr() == numexpr_ast.to_numexpr()
+        assert root_ast.to_python() == numexpr_ast.to_python()
 
 
 def test_numexpr_syntax_uses_native_numpy_boolean_arithmetic():

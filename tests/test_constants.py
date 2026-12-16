@@ -510,7 +510,7 @@ NUMEXPR_JAGGED_EXPRESSIONS = [
 
 @pytest.mark.parametrize(
     ("expr", "engine"),
-    [(expr, "numpy") for expr in JAGGED_EXPRESSIONS]
+    [(expr, "python") for expr in JAGGED_EXPRESSIONS]
     + [(expr, "numexpr") for expr in NUMEXPR_JAGGED_EXPRESSIONS],
 )
 def test_evaluate_matches_ttreeformula_on_jagged_branches(expr, engine, jagged_tree):
@@ -612,7 +612,7 @@ NUMEXPR_NESTED_EXPRESSIONS = [
 
 @pytest.mark.parametrize(
     ("expr", "engine"),
-    [(expr, "numpy") for expr in NESTED_EXPRESSIONS]
+    [(expr, "python") for expr in NESTED_EXPRESSIONS]
     + [(expr, "numexpr") for expr in NUMEXPR_NESTED_EXPRESSIONS],
 )
 def test_evaluate_matches_ttreeformula_on_nested_branches(expr, engine, nested_tree):

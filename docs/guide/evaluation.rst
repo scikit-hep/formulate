@@ -111,9 +111,10 @@ one corner they differ from these; see :ref:`issues-dotted-lookup`.
 What the operators mean
 ------------------------
 
-An expression computes the same thing whichever language it was written in;
-only the parsing differs. Where ROOT and NumExpr would disagree, evaluation
-picks one meaning and keeps it:
+In the default ``"python"`` engine, operators dispatch through Python's
+:mod:`operator` module and NumPy ufuncs, with one syntax-specific rule:
+booleans in ROOT-syntax arithmetic count as integers. Otherwise, an expression
+computes the same thing whichever language it was written in:
 
 * ``&&``, ``||`` and ``!`` (ROOT) are **logical** operations, so ``!5`` is
   ``False``. ``&``, ``|``, ``^`` and ``~`` (NumExpr) are **bitwise**, as they
@@ -187,7 +188,7 @@ typing):
   ``float32`` for a ``float32`` ``pt``.
 * Functions follow NumPy directly, so ``abs(n)`` stays ``int32`` for an
   ``int32`` ``n``.
-* Unsigned integers wrap around natively, just as in NumPy:
+* Unsigned integers wrap around natively, just as in NumPy.
 
 .. jupyter-execute::
 
@@ -380,7 +381,7 @@ is reported at once:
 .. jupyter-execute::
 
    try:
-       formulate.evaluate("px + py + pz + mass", {"px": [1.0]})
+       formulate.evaluate("px + py + pz + mass", {"px": np.array([1.0])})
    except NameError as error:
        print(error)
 

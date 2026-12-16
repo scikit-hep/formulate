@@ -165,9 +165,15 @@ def _check_constants(ast: "AST", variables: Any) -> None:
     # Imported here because the AST module imports this one.
     from .AST import Symbol  # noqa: PLC0415
 
+    seen: set[str] = set()
     for node in ast.walk():
-        if not isinstance(node, Symbol) or node.bare_name is None:
+        if (
+            not isinstance(node, Symbol)
+            or node.bare_name is None
+            or node.bare_name in seen
+        ):
             continue
+        seen.add(node.bare_name)
         if _has_key(variables, node.bare_name):
             msg = (
                 f"{node.bare_name!r} is read as the constant {node.name!r}, so "
