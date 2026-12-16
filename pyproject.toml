@@ -96,14 +96,8 @@ build.hooks.vcs.version-file = "src/formulate/_version.py"
 
 
 [tool.pytest.ini_options]
-# 7.0 for `pythonpath`, which `--strict-config` would otherwise reject as an
-# unknown key. The `test` group needs more than this: `pytest-benchmark>=5`
-# requires `pytest>=8.1`.
 minversion = "7.0"
 addopts = ["-ra", "--showlocals", "--strict-markers", "--strict-config"]
-# `tests/` has no `__init__.py` and `test_benchmarks.py` imports the expression
-# generator from `test_performance.py`, which only resolves under the default
-# `prepend` import mode without this.
 pythonpath = ["tests"]
 xfail_strict = true
 filterwarnings = ["error"]
