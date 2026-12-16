@@ -1744,20 +1744,14 @@ def test_root_syntax_converts_only_what_could_be_an_integer():
     assert str(formulate.from_root("(a & 4) > b[0]")) == "gt(bitand(a, 4), b[0])"
 
 
-@pytest.mark.parametrize(
-    ("expression", "expected"),
-    [
-        ("abs(-1)^-1", 1.0),
-        ("TMath::Min(2, 3)^-1", 0.5),
-        ("TMath::Max(2, 3)^-1", 1 / 3),
-    ],
-)
-def test_root_syntax_calls_on_integer_literals_promote_for_negative_power(
-    expression, expected
-):
-    """NumPy ufuncs on Python int literals return np.int64, which refuses
-    negative integer powers unless wrapped in ToFloat."""
-    assert python_engine(expression, syntax="root") == pytest.approx(expected)
+def test_root_syntax_leaves_expressions_of_literals_alone_to_numpy():
+    """Literals are not converted, so a function of integer literals alone
+    is NumPy's integer, which refuses a negative integer power; with data in
+    the expression, the data is converted and the result is a float."""
+    assert str(formulate.from_root("abs(-1)^-1")) == "pow(abs(neg(1)), neg(1))"
+    with pytest.raises(ValueError, match="negative integer powers"):
+        python_engine("abs(-1)^-1", syntax="root")
+    assert python_engine("abs(n)^-1", {"n": -2}, syntax="root") == 0.5
 
 
 def test_root_syntax_booleans_count_as_numbers_in_awkward_arithmetic():

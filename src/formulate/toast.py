@@ -101,36 +101,17 @@ _NOT_FLOAT = frozenset(
 )
 
 
-# Functions that can return an integer: Length$ always does, and these others
-# do when given integer literals (whose type is left alone).
-_NOT_FLOAT_CALLS = frozenset(
-    {
-        "abs",
-        "ceil",
-        "conj",
-        "floor",
-        "length",
-        "max",
-        "min",
-        "prod",
-        "sum",
-        "tmath_max",
-        "tmath_min",
-        "where",
-    }
-)
-
-
 def _as_float(node: AST.AST) -> AST.AST:
     """`node`, wrapped in `AST.ToFloat` if it could be an integer or a boolean.
 
     What ROOT reads as a ``double`` but the data may hold as an integer or a
     boolean: a variable, ``true`` and ``false``, an index into one, a
-    comparison, a logical or bitwise operation, ``Length$``, or a function
-    that can return an integer when given integer literals. Anything else is
-    already a float, being the result of arithmetic or of a floating-point
-    function, or is a literal or a float constant, which takes the type of
-    what it is combined with.
+    comparison, a logical or bitwise operation, or ``Length$``. Anything else
+    is already a float, being the result of arithmetic or of a function whose
+    own operands were converted, or is a literal or a float constant, which
+    takes the type of what it is combined with. A function of integer
+    literals alone, such as ``abs(-1)``, therefore stays an integer, as
+    NumPy computes it.
     """
     match node:
         case AST.Symbol(is_constant=False) | AST.Matrix():
@@ -141,7 +122,7 @@ def _as_float(node: AST.AST) -> AST.AST:
             op in _NOT_FLOAT
         ):
             pass
-        case AST.Call(function=fn) if fn in _NOT_FLOAT_CALLS:
+        case AST.Call(function="length"):
             pass
         case _:
             return node

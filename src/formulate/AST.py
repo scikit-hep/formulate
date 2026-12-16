@@ -579,11 +579,12 @@ class ToFloat(AST):
     is a fraction. :func:`formulate.from_root` wraps each operand of an
     arithmetic operator, and each argument of a function, that could be an
     integer or a boolean -- a variable, ``true`` or ``false``, an index, a
-    comparison, a logical or bitwise operation, ``Length$``, or a function
-    that can return an integer -- in this node, and evaluation turns integers
-    into ``float64`` and booleans into ``float32``. Floats keep their own
-    type, so a ``float32`` branch stays ``float32``, and integer literals are
-    left alone: they take the type of what they are combined with.
+    comparison, a logical or bitwise operation, or ``Length$`` -- in this
+    node, and evaluation turns integers into ``float64`` and booleans into
+    ``float32``. Floats keep their own type, so a ``float32`` branch stays
+    ``float32``, and integer literals are left alone: they take the type of
+    what they are combined with, so an expression of literals alone, such as
+    ``abs(-1)^-1``, follows NumPy's integer rules.
 
     It is shown in ``str()`` as ``tofloat(...)``, so a tree parsed from ROOT
     and one parsed from NumExpr that would evaluate differently also look

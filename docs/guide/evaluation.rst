@@ -147,7 +147,8 @@ computes the same thing whichever language it was written in:
      formulate.evaluate("(px > 2) + (py > 2)", data, syntax="root")
 
   Floats keep their own type, integer literals take the type of what they are
-  combined with, and ``Length$`` still counts in integers. The conversion is
+  combined with (so an expression of literals alone, such as ``abs(-1)^-1``,
+  follows NumPy's integer rules), and ``Length$`` still counts in integers. The conversion is
   part of the parsed tree, shown as ``tofloat`` by ``str()``, so a tree that
   computes differently also looks different; every language reads the
   operand that way already, so the ``to_*`` methods write the operand alone:
