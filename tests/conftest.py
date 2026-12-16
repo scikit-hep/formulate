@@ -29,7 +29,9 @@ def _benchmarks_available(config: pytest.Config) -> bool:
 def pytest_configure(config: pytest.Config) -> None:
     if not _benchmarks_available(config):
         return
-    if config.getoption("benchmark_only", default=False):
+    if config.getoption("benchmark_only", default=False) or config.getoption(
+        "benchmark_enable", default=False
+    ):
         return
     config.option.benchmark_disable = True
 

@@ -141,12 +141,25 @@ def read_case(case: str) -> tuple[object, str]:
     return formulate.from_numexpr, numexpr_sources()[corpus]
 
 
+def _clear_parse_caches() -> None:
+    """Clear the expression parse caches so read benchmarks time parsing
+    rather than an `lru_cache` hit, while leaving the compiled grammars cached."""
+    formulate._parse_root.cache_clear()
+    formulate._parse_numexpr.cache_clear()
+
+
 @pytest.mark.benchmark(group="read")
 @pytest.mark.parametrize("case", READ_CASES)
 def test_read(benchmark, case):
     parse, expression = read_case(case)
 
-    parsed = benchmark(parse, expression)
+    parsed = benchmark.pedantic(
+        parse,
+        args=(expression,),
+        setup=_clear_parse_caches,
+        rounds=20,
+        warmup_rounds=1,
+    )
 
     assert parsed.variables
 
@@ -201,9 +214,18 @@ def test_round_trip(benchmark, case):
     def round_trip():
         return getattr(backward(getattr(forward(expression), out)()), back)()
 
-    # The expression is only round-tripped faithfully if going out and back
-    # lands on the same canonical form as going straight there. Computed
-    # outside the timed call, so asserting it costs the benchmark nothing.
-    expected = getattr(forward(expression), back)()
+    # Re-converting the round-tripped string back to `out` must land on the
+    # same canonical form: ROOT logical `&&`/`||` normalize to bitwise `&`/`|`
+    # on the way through NumExpr (which has no logical operators), so the
+    # fixed point is the `out` representation rather than the original source.
+    # Computed outside the timed call, so asserting it costs the benchmark
+    # nothing.
+    canonical = getattr(forward(expression), out)()
+    round_tripped = benchmark.pedantic(
+        round_trip,
+        setup=_clear_parse_caches,
+        rounds=10,
+        warmup_rounds=1,
+    )
 
-    assert benchmark(round_trip) == expected
+    assert getattr(forward(round_tripped), out)() == canonical
