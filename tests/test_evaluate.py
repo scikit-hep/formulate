@@ -1744,6 +1744,22 @@ def test_root_syntax_converts_only_what_could_be_an_integer():
     assert str(formulate.from_root("(a & 4) > b[0]")) == "gt(bitand(a, 4), b[0])"
 
 
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("abs(-1)^-1", 1.0),
+        ("TMath::Min(2, 3)^-1", 0.5),
+        ("TMath::Max(2, 3)^-1", 1 / 3),
+    ],
+)
+def test_root_syntax_calls_on_integer_literals_promote_for_negative_power(
+    expression, expected
+):
+    """NumPy ufuncs on Python int literals return np.int64, which refuses
+    negative integer powers unless wrapped in ToFloat."""
+    assert python_engine(expression, syntax="root") == pytest.approx(expected)
+
+
 def test_root_syntax_booleans_count_as_numbers_in_awkward_arithmetic():
     result = python_engine("(v > 2) + (v > 1)", {"v": V}, "root")
     assert result.to_list() == [[0, 1, 2], [], [2, 2]]

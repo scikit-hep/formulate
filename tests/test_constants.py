@@ -550,6 +550,20 @@ def test_division_by_zero_differs_from_root(jagged_tree):
     assert result.tolist() == [1 / 3, math.inf, 0.5]
 
 
+def test_negative_integer_power_matches_root(jagged_tree):
+    """ROOT computes `n ** -1` in double (giving inf for n == 0), and the
+    Python engine matches it via ToFloat while preserving NumPy's warning."""
+    expected = ttree_instances(jagged_tree, "n ** -1")
+    data = {"n": np.array([len(entry) for entry in JAGGED_ENTRIES], dtype=np.int32)}
+    with pytest.warns(RuntimeWarning, match="divide by zero"):
+        got = as_instances(
+            formulate.evaluate("n ** -1", data, syntax="root", engine="python")
+        )
+    assert len(got) == len(expected)
+    for entry, ((a,), (b,)) in enumerate(zip(expected, got, strict=True)):
+        assert_same_value(a, b, f"'n ** -1', entry {entry}")
+
+
 # --- evaluate() on doubly nested and multi-dimensional branches ---
 #
 # ROOT's reductions take in everything in an entry, however deeply nested:

@@ -243,8 +243,9 @@ NumExpr's fixed type set (``bool``, ``int32``, ``int64``, ``float32``,
   ``engine="numexpr"``, narrow integers are widened to ``int32`` and
   ``uint32``/``uint64`` to ``int64``, ``float16`` to ``float32``, and
   ``complex64`` to ``complex128``.
-* **Floating-point functions.** In ``engine="python"``, ``abs(int32)`` stays
-  ``int32`` and ufuncs pick NumPy's native return dtypes. In
+* **Floating-point functions.** In ``engine="python"`` with NumExpr syntax,
+  ``abs(int32)`` stays ``int32`` and ufuncs pick NumPy's native return dtypes
+  (in ROOT syntax, integer arguments are converted to ``float64``). In
   ``engine="numexpr"``, functions such as ``abs``, ``floor``, ``ceil``,
   ``sqrt`` and ``exp`` convert integer arguments to ``float64`` and boolean
   arguments to ``float32``.

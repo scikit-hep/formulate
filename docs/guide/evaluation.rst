@@ -206,8 +206,10 @@ typing):
   ``int`` and ``float`` values, so ``pt * 0.5`` and ``pt * pi`` stay
   ``float32`` for a ``float32`` ``pt``.
 * Functions follow NumPy directly, so ``abs(n)`` stays ``int32`` for an
-  ``int32`` ``n``.
-* Unsigned integers wrap around natively, just as in NumPy.
+  ``int32`` ``n`` (with NumExpr syntax; ROOT syntax converts integer and
+  boolean operands of arithmetic and function arguments to floating point as
+  described above).
+* Unsigned integers wrap around natively in NumExpr syntax, just as in NumPy.
 
 .. jupyter-execute::
 
@@ -383,8 +385,9 @@ branch; see :ref:`issues-scalar-reductions`.
 For per-entry reductions and indexing, jagged data should be in an awkward
 array. uproot's ``library="np"`` gives a jagged branch as a NumPy array of
 Python objects, one array per entry: the ``"python"`` engine accepts object
-arrays natively (applying operators element-wise to each inner array), while
-the ``"numexpr"`` engine refuses them with a ``TypeError``. Read the branch
+arrays natively for element-wise operations, but refuses them with a
+``TypeError`` for reductions, ``Length$``, and indexing; the ``"numexpr"``
+engine refuses object arrays outright with a ``TypeError``. Read the branch
 with ``library="ak"`` (or convert it with ``ak.Array``) for per-entry
 reductions such as ``Sum$``. A fixed-size branch, such as uproot's
 ``N * 3 * float64``, comes out of either library as a rectangular array, which

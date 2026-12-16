@@ -235,9 +235,12 @@ def evaluate(
     picks a position within every entry. The default ``"python"`` engine
     dispatches through Python's :mod:`operator` module and NumPy ufuncs with
     native Python/NumPy typing, preserving containers such as pandas
-    ``Series`` and NumPy object arrays. In ROOT syntax, arithmetic on
-    booleans converts them to integers so ``(a > 1) + (b > 1)`` counts passed
-    cuts. The ``"numexpr"`` engine uses NumExpr's own typing and rules.
+    ``Series`` and NumPy object arrays. In ROOT syntax, integers become
+    ``float64`` and booleans become ``float32`` in arithmetic and function
+    arguments (except ``Length$``), via :class:`~formulate.AST.ToFloat`, so
+    ``(a > 1) + (b > 1)`` counts passed cuts, ``u - 1`` of an unsigned ``0``
+    is ``-1``, and ``n ** -1`` is a fraction. The ``"numexpr"`` engine uses
+    NumExpr's own typing and rules.
     :doc:`/guide/evaluation` describes all of this, and :ref:`issues-engines`
     where the engines differ.
 
@@ -257,8 +260,9 @@ def evaluate(
         the expression has no variables.
     :param syntax: the language a string `expression` is written in,
         ``"numexpr"`` or ``"root"``. It matters: ``a^b`` is XOR in one and a
-        power in the other, and ROOT syntax treats booleans as integers in
-        arithmetic. Ignored when `expression` is already parsed.
+        power in the other, and ROOT syntax computes arithmetic and function
+        arguments (except ``Length$``) in floating point. Ignored when
+        `expression` is already parsed.
     :param engine: what computes the result. ``"python"`` (the default)
         dispatches through Python operators and NumPy ufuncs with native
         Python/NumPy types and containers, and supports the most. ``"numexpr"``
@@ -282,9 +286,10 @@ def evaluate(
         or ``arr`` has no axis to index besides the entries, as a 1-D array
         does. Past the end of an awkward entry, the value is missing instead.
     :raises TypeError: if an operation is not defined for the types it is
-        given, or, with the ``"numexpr"`` engine, a value is a NumPy array of
-        Python objects, which is how uproot's ``library="np"`` gives a jagged
-        branch.
+        given, or if a value is a NumPy array of Python objects (which is how
+        uproot's ``library="np"`` gives a jagged branch) in the ``"numexpr"``
+        engine, or in reductions, ``Length$``, or indexing in the ``"python"``
+        engine.
     :raises NotImplementedError: with the ``"numexpr"`` engine, if NumExpr
         has no implementation of an operation for the types it is given.
     :raises ModuleNotFoundError: if the engine's library is not installed;
