@@ -75,30 +75,30 @@ def test_unknown_function_name_raises():
 
 def test_constant_called_with_arguments_raises():
     # pi is a constant; calling it like a function is an error
-    with pytest.raises(SyntaxError, match="should not have arguments"):
+    with pytest.raises(ParseError, match="should not have arguments"):
         formulate.from_root("pi(a)")
 
 
 @pytest.mark.parametrize("keyword", ["class", "lambda", "import", "None", "def"])
 def test_python_keyword_as_symbol_raises(keyword):
     # Symbols become Python identifiers downstream, so keywords are rejected
-    with pytest.raises(SyntaxError, match="not a valid symbol"):
+    with pytest.raises(ParseError, match="not a valid symbol"):
         formulate.from_root(keyword)
 
 
 def test_python_keyword_inside_a_dotted_name_raises():
-    with pytest.raises(SyntaxError, match="not a valid symbol"):
+    with pytest.raises(ParseError, match="not a valid symbol"):
         formulate.from_root("tree.class")
 
 
 def test_python_keyword_after_a_digit_led_part_raises():
-    with pytest.raises(SyntaxError, match="not a valid symbol"):
+    with pytest.raises(ParseError, match="not a valid symbol"):
         formulate.from_root("cone_0.30.class")
 
 
 def test_unknown_dollar_suffix_raises():
     # foo$ ends with $ but "foo" is not a known array function
-    with pytest.raises(SyntaxError, match="not a valid symbol"):
+    with pytest.raises(ParseError, match="not a valid symbol"):
         formulate.from_root("foo$")
 
 
@@ -281,10 +281,10 @@ def test_evaluate_reraises_parse_error_without_lark_error():
         formulate.evaluate("pass")
 
 
-def test_python_invalid_symbol_raises_syntax_error():
-    with pytest.raises(SyntaxError, match="not a valid symbol"):
+def test_python_invalid_symbol_raises_parse_error():
+    with pytest.raises(ParseError, match="not a valid symbol"):
         formulate.from_python("None")
-    with pytest.raises(SyntaxError, match="not a valid symbol"):
+    with pytest.raises(ParseError, match="not a valid symbol"):
         formulate.from_python("a.class")
 
 

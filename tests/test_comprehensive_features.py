@@ -109,7 +109,7 @@ def test_a_bare_symbol_is_matched_case_sensitively(expr):
 
 
 def test_calling_a_constant_with_arguments_is_an_error():
-    with pytest.raises(SyntaxError, match="should not have arguments"):
+    with pytest.raises(formulate.ParseError, match="should not have arguments"):
         formulate.from_root("pi(a)")
 
 

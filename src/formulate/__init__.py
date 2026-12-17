@@ -118,8 +118,8 @@ def from_root(exp: str, *, variables: Iterable[str] | None = None) -> AST.AST:
     :raises ParseError: if `exp` is not valid ROOT syntax. The message points
         at the offending location and suggests fixes for the mistakes people
         make most often, such as writing ``&`` where ROOT wants ``&&``.
-    :raises SyntaxError: if `exp` parses but names something that cannot be a
-        symbol, or passes arguments to a constant.
+    :raises ParseError: also if `exp` parses but names something that cannot
+        be a symbol, or passes arguments to a constant.
     :raises UnknownNameError: if `exp` uses an unknown function, constant, or
         namespace.
 
@@ -155,8 +155,8 @@ def from_numexpr(exp: str, *, variables: Iterable[str] | None = None) -> AST.AST
         points at the offending location and suggests fixes for the mistakes
         people make most often, such as writing ``&&`` where NumExpr wants
         ``&``.
-    :raises SyntaxError: if `exp` parses but names something that cannot be a
-        symbol, or passes arguments to a constant.
+    :raises ParseError: also if `exp` parses but names something that cannot
+        be a symbol, or passes arguments to a constant.
     :raises UnknownNameError: if `exp` uses an unknown function or constant.
 
     .. code-block:: pycon
@@ -240,8 +240,8 @@ def from_python(
         or the wrong number of arguments raises ``TypeError``.
     :returns: the parsed expression, ready to be evaluated or rendered.
     :raises ParseError: if `exp` is not a valid single Python expression.
-    :raises SyntaxError: if `exp` parses but names something that cannot be a
-        symbol.
+    :raises ParseError: also if `exp` parses but names something that cannot
+        be a symbol, such as a reserved word like ``lambda`` or ``None``.
     :raises TypeError: if `getter` is called with the wrong number of arguments
         or a non-string-literal argument.
     :raises ValueError: if ``min``/``max`` (which are single-argument array

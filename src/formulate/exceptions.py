@@ -18,11 +18,16 @@ import lark
 class ParseError(SyntaxError):
     """Raised when an expression cannot be parsed.
 
+    That includes an expression the grammar accepts but that names something
+    that cannot be a symbol (a reserved word such as ``lambda`` or ``None``)
+    or passes arguments to a constant.
+
     :param message: the human-readable report: where parsing stopped, any
         suggestions, and the underlying lark message.
     :param lark_error: the error raised by lark, kept for programmatic access
         to details such as the line and column, or ``None`` if the exception
-        was unpickled (lark's errors are not picklable).
+        was unpickled (lark's errors are not picklable) or was not raised by
+        lark.
     """
 
     def __init__(self, message: str, lark_error: lark.LarkError | None = None) -> None:

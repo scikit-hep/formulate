@@ -334,7 +334,7 @@ def _expand_python_symbol(
         or any(not f"_{part}".isidentifier() or iskeyword(part) for part in rest)
     ):
         msg = f'The symbol "{written}" is not a valid symbol.'
-        raise SyntaxError(msg)
+        raise ParseError(msg)
     is_constant = (
         recognize_constants and not is_variable and written in _PYTHON_CONSTANTS
     )
@@ -391,7 +391,7 @@ def _expand(
             if func_name in CONSTANTS:
                 if arguments:
                     msg = f'The constant "{func_name}" should not have arguments.'
-                    raise SyntaxError(msg)
+                    raise ParseError(msg)
                 return (), _constant(AST.Symbol(func_name))
 
             # ROOT's functions take doubles, except Length$, which counts.
@@ -434,7 +434,7 @@ def _expand(
                 )
             ):
                 msg = f'The symbol "{var_name}" is not a valid symbol.'
-                raise SyntaxError(msg)
+                raise ParseError(msg)
             is_constant = not is_variable and var_name in CONSTANTS
             # A constant written as a bare name is the one kind that could
             # have been meant as a variable, so evaluation checks that no

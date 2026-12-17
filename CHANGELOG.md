@@ -21,7 +21,7 @@ This release adds evaluation of expressions, alongside bug fixes and maintenance
 - When `formulate.evaluate()` reads a string as Python (its default) or NumExpr and it fails to parse there but is valid ROOT, as a cut such as `a && b` is, the `ParseError` suggests passing `syntax='root'`. It does not where ROOT would read the expression differently from how it was likely meant, as with `^`, a power in ROOT and XOR in Python/NumExpr.
 - A new `numpy` extra, `pip install formulate[numpy]`, installs what the default engine needs. `formulate.extras` imports the optional libraries with an error that says how to install them.
 - Added a public AST inspection API: iterative `AST.walk()`, `AST.functions` returning the canonical function names called in an expression, and `Symbol.is_constant`.
-- `ParseError` now subclasses `SyntaxError` (and survives pickling, dropping the unpicklable `lark_error`), and unknown function, constant, or namespace names now raise `UnknownNameError(ValueError)` carrying the offending `.name`.
+- `ParseError` now subclasses `SyntaxError` (and survives pickling, dropping the unpicklable `lark_error`) and is also raised for names that cannot be a symbol (such as `lambda` or `None`) and for arguments passed to a constant, which raised a plain `SyntaxError` before, and unknown function, constant, or namespace names now raise `UnknownNameError(ValueError)` carrying the offending `.name`.
 - `from_root()` and `from_numexpr()` accept a keyword-only `variables=` iterable so bare names in `variables` parse as variables rather than constants (e.g. a branch named `pi` or `tau`).
 - `from_root()` and `from_numexpr()` cache parsed ASTs with an LRU cache when `variables` is omitted.
 
