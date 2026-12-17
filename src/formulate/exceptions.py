@@ -71,11 +71,13 @@ def _build_parse_error(
     return ParseError(msg, error)
 
 
+_STRING_RE = re.compile(r'"(?:[^"\\\n\r]|\\.)*"|\'(?:[^\'\\\n\r]|\\.)*\'')
 _CONDITIONAL_RE = re.compile(r"\bif\b.*\belse\b", re.DOTALL)
 _STATEMENT_RE = re.compile(
-    r";|(?<![=!<>])=(?!=)|\b(?:import|from|def|class|return|pass|del|raise|assert|for|while|with|try|global|nonlocal|yield)\b"
+    r";|(?<![=!<>])=(?!=)|<<=|>>=|\b(?:import|from|def|class|return|pass|del|raise|assert|for|while|with|try|global|nonlocal|yield)\b"
 )
 _COMPARISON_RE = re.compile(r"<=|>=|==|!=|(?<!<)<(?![<=])|(?<!>)>(?![>=])")
+_COMBINER_RE = re.compile(r"\band\b|\bor\b|&&|\|\||[&|,;]")
 
 
 def debug_root(exp: str, error: lark.LarkError) -> ParseError:
@@ -173,22 +175,27 @@ def debug_python(
         suggestions.append(
             f"- This is valid ROOT syntax. If it was written for ROOT, {root_hint}."
         )
-    if not exp.strip() or _STATEMENT_RE.search(exp):
+    # Strip quoted strings so characters inside them (e.g. get("a=b") +) do not
+    # trigger false-positive hints.
+    stripped = _STRING_RE.sub("''", exp)
+    if not stripped.strip() or _STATEMENT_RE.search(stripped):
         suggestions.append(
             "- Statements are not supported: expected a single expression."
         )
-    if "&&" in exp or re.search(r"\band\b", exp):
+    if "&&" in stripped or re.search(r"\band\b", stripped):
         suggestions.append("- Use '&' instead of '&&' or 'and'.")
-    if "||" in exp or re.search(r"\bor\b", exp):
+    if "||" in stripped or re.search(r"\bor\b", stripped):
         suggestions.append("- Use '|' instead of '||' or 'or'.")
-    if re.search(r"!(?!=)|\bnot\b", exp):
+    if re.search(r"!(?!=)|\bnot\b", stripped):
         suggestions.append("- Use '~' instead of '!' or 'not'.")
-    if _CONDITIONAL_RE.search(exp):
+    if _CONDITIONAL_RE.search(stripped):
         suggestions.append(
             "- Conditional expressions ('a if c else b') are not supported; "
             "use 'where(c, a, b)' instead."
         )
-    if len(_COMPARISON_RE.findall(exp)) >= 2:
+    if any(
+        len(_COMPARISON_RE.findall(part)) >= 2 for part in _COMBINER_RE.split(stripped)
+    ):
         suggestions.append(
             "- Chained comparisons (e.g., 'a < b < c') are not supported; "
             "write '(a < b) & (b < c)' instead."

@@ -272,7 +272,7 @@ def _parse_python_or_hint_root(exp: str) -> AST.AST:
     try:
         return _parse_python(exp)
     except ParseError as e:
-        if e.lark_error is None:  # pragma: no cover
+        if e.lark_error is None:
             raise
         hint = "pass syntax='root'" if _is_unambiguous_root(exp) else None
         raise exceptions.debug_python(
@@ -283,9 +283,9 @@ def _parse_python_or_hint_root(exp: str) -> AST.AST:
 def _parse_numexpr_or_hint_root(exp: str) -> AST.AST:
     """:func:`from_numexpr`, but suggesting ``syntax='root'`` where that parses.
 
-    `evaluate` reads a string as NumExpr unless told otherwise, so a ROOT cut
-    such as ``a && b`` fails there, with suggestions for rewriting it in
-    NumExpr. Trying ROOT costs nothing unless NumExpr has already failed.
+    When `evaluate` is called with ``syntax="numexpr"``, a ROOT cut such as
+    ``a && b`` fails there, with suggestions for rewriting it in NumExpr.
+    Trying ROOT costs nothing unless NumExpr has already failed.
     """
     try:
         return _parse_numexpr(exp)

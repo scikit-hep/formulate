@@ -243,11 +243,19 @@ an indexed expression cannot be converted to it.
 Functions
 ----------------
 
-Names are matched case-insensitively and through a table of aliases, so
-``TMath::ATan2(y, x)``, ``atan2(y, x)`` and ``arctan2(y, x)`` all parse to the
-same thing. The aliases are ``ln`` for ``log``, ``power`` for ``pow``, and the
+In ROOT and NumExpr syntax, names are matched case-insensitively and through a
+table of aliases, so ``TMath::ATan2(y, x)``, ``atan2(y, x)`` and
+``arctan2(y, x)`` all parse to the same thing. The aliases are ``ln`` for
+``log``, ``power`` for ``pow``, and the
 ``asin``/``acos``/``atan``/``atan2``/``asinh``/``acosh``/``atanh`` spellings of
-the inverse trigonometric functions.
+the inverse trigonometric functions. In Python syntax (:func:`~formulate.from_python`),
+names are **case-sensitive** (``sin(x)`` works, ``Sin(x)`` is unknown),
+``np.`` and ``numpy.`` prefixes are accepted on known functions and constants,
+and only ``True``, ``False``, formulate's canonical constants (``pi``, ``tau``,
+``inf``, ``nan``, etc.) and ``np.``/``numpy.`` constants are recognized as
+constants — not lowercase ``true``/``false`` or ROOT/NumExpr aliases such as
+``e_num`` or ``twopi`` (pass ``recognize_constants=False`` to leave only
+``True`` and ``False`` as constants).
 
 A dash below means the language has no faithful equivalent, and converting such
 an expression to it raises ``ValueError`` rather than approximating.

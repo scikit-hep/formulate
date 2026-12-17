@@ -2,8 +2,9 @@
 
 """The backend-neutral expression tree and the serializers that render it.
 
-:func:`formulate.from_root` and :func:`formulate.from_numexpr` both return an
-:class:`AST`. Its node types (:class:`Literal`, :class:`Symbol`,
+:func:`formulate.from_python`, :func:`formulate.from_numexpr` and
+:func:`formulate.from_root` all return an :class:`AST`. Its node types
+(:class:`Literal`, :class:`Symbol`,
 :class:`UnaryOperator`, :class:`BinaryOperator`, :class:`Matrix`,
 :class:`Call` and :class:`ToFloat`) are frozen dataclasses that hold *canonical* names rather than
 any one language's spelling: ``TMath::ATan2`` and ``arctan2`` both parse to
@@ -139,8 +140,9 @@ def _unsupported_operator(operator: str, backend: _Backend) -> str:
 class AST(metaclass=ABCMeta):
     """Base class of every expression node.
 
-    Instances are produced by :func:`formulate.from_root` and
-    :func:`formulate.from_numexpr`, not constructed directly, and are
+    Instances are produced by :func:`formulate.from_python`,
+    :func:`formulate.from_numexpr` and :func:`formulate.from_root`, not
+    constructed directly, and are
     immutable: converting an expression never modifies it, so one parsed
     expression can be rendered to as many backends as needed.
 
@@ -521,8 +523,8 @@ class UnaryOperator(AST):
 
     ``operator`` is one of the canonical names in
     :data:`formulate.identifiers.UNARY_OPERATORS`: ``"pos"``, ``"neg"``,
-    ``"inv"`` for ROOT's logical NOT ``!``, or ``"bitnot"`` for NumExpr's
-    bitwise inversion ``~``.
+    ``"inv"`` for ROOT's logical NOT ``!``, or ``"bitnot"`` for Python and
+    NumExpr's bitwise inversion ``~``.
     """
 
     operator: str

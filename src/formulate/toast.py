@@ -185,13 +185,22 @@ _STATEMENT_KEYWORDS = frozenset(
 )
 
 
+def _eval_string_literal(raw: str) -> str:
+    """Parse a quoted Python string token, wrapping bad escapes as `ParseError`."""
+    try:
+        return str(literal_eval(raw))
+    except SyntaxError as err:
+        msg = f"Invalid string literal {raw}: {err.msg}."
+        raise ParseError(msg) from err
+
+
 def _unwrap_string_literal(node: lark.Tree | lark.Token) -> str | None:
     """Return the string value if `node` is a single-chain string literal, else None."""
     while isinstance(node, lark.Tree) and len(node.children) == 1:
         if node.data == "literal":
             tok = node.children[0]
             if isinstance(tok, lark.Token) and tok.type == "STRING":
-                return str(literal_eval(str(tok)))
+                return _eval_string_literal(str(tok))
             return None
         node = node.children[0]
     return None
@@ -204,6 +213,16 @@ def _expand_python_func(
     getter: str | None,
 ) -> tuple[Sequence[Any], Callable[..., AST.AST]]:
     """Resolve a call in Python syntax (case-sensitive, optional ``np.`` prefix)."""
+    if raw_name == "not":
+        msg = "Logical 'not' is not supported. Use '~' instead of '!' or 'not'."
+        raise ParseError(msg)
+    if raw_name in _STATEMENT_KEYWORDS:
+        msg = (
+            f"Statements are not supported: expected a single expression, "
+            f"not '{raw_name}'."
+        )
+        raise ParseError(msg)
+
     if getter is not None and raw_name == getter:
         if len(arguments) != 1:
             msg = f"{getter}() takes exactly 1 argument, got {len(arguments)}."
@@ -218,7 +237,7 @@ def _expand_python_func(
         raw_name == "float"
         and len(arguments) == 1
         and (text := _unwrap_string_literal(arguments[0])) is not None
-        and (special := _FLOAT_SPECIALS.get(text)) is not None
+        and (special := _FLOAT_SPECIALS.get(text.strip().lower())) is not None
     ):
         return (), _constant(AST.Symbol(special))
 
@@ -392,7 +411,12 @@ def _expand(
             )
 
         case lark.Tree(data="literal", children=children):
-            value = literal_eval(str(children[0]))
+            tok = children[0]
+            value = (
+                _eval_string_literal(str(tok))
+                if isinstance(tok, lark.Token) and tok.type == "STRING"
+                else literal_eval(str(tok))
+            )
             # A literal too big for a double overflows to infinity, and there
             # is no way to write infinity as a *literal* in any of the three
             # languages -- rendering it would emit a bare `inf`, which is not
