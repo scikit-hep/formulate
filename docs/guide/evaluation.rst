@@ -248,15 +248,22 @@ value under that name, evaluation raises ``ValueError`` rather than silently
 using the constant. To treat such a name as a variable instead, parse the
 expression first with ``variables=``, which takes the names
 (for example ``formulate.from_root("tau + phi", variables=["tau", "phi"])``, or
-``variables=events.fields`` for an awkward record array). In Python syntax,
-bare constants (other than ``True`` and ``False``) are shadowed by a matching
-key in ``variables`` (or ``functions``), while explicit constants such as
-``np.pi`` and ``TMath::TwoPi()`` always refer to the constant:
+``variables=events.fields`` for an awkward record array). Explicit constants
+written as a call, such as ``TMath::TwoPi()``, could not have meant a variable,
+so a ``tau`` branch in the same data is no conflict:
 
 .. jupyter-execute::
 
    events = {"phi": np.array([0.5, 3.0]), "tau": np.array([1.0, 2.0])}
    formulate.evaluate("TMath::TwoPi() - phi", events, syntax="root")
+
+In Python syntax, bare constants (other than ``True`` and ``False``) are
+shadowed by a matching key in ``variables`` (or ``functions``), while explicit
+constants such as ``np.pi`` always refer to the constant:
+
+.. jupyter-execute::
+
+   formulate.evaluate("np.pi + pi", {"pi": np.array([1.0, 2.0])})
 
 User functions, attribute access, and indexing
 ----------------------------------------------

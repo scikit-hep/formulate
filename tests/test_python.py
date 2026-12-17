@@ -505,8 +505,27 @@ def test_from_python_string_arguments_may_be_parenthesized():
     ],
 )
 def test_from_python_min_max_take_one_argument(source, pairwise):
+    parsed = formulate.from_python(source)
+    data = {"a": np.array([1, 2]), "b": np.array([3, 1]), "c": np.array([2, 2])}
     with pytest.raises(ValueError, match=rf"takes 1 argument.*{pairwise}\(a, b\)"):
-        formulate.from_python(source)
+        parsed.evaluate(data)
+
+
+def test_from_python_min_max_can_be_shadowed_by_user_functions():
+    a = np.array([1, 4, 2])
+    b = np.array([3, 2, 5])
+    np.testing.assert_array_equal(
+        formulate.evaluate(
+            "min(a, b)", {"a": a, "b": b}, functions={"min": np.minimum}
+        ),
+        np.minimum(a, b),
+    )
+    np.testing.assert_array_equal(
+        formulate.evaluate(
+            "max(a, b)", {"a": a, "b": b}, functions={"max": np.maximum}
+        ),
+        np.maximum(a, b),
+    )
 
 
 def test_from_python_pairwise_min_max_spellings():
@@ -638,11 +657,14 @@ def test_attribute_evaluation():
         "gi_frame",
         "gi_code",
         "cr_frame",
+        "cr_code",
         "ag_frame",
+        "ag_code",
         "f_globals",
         "f_locals",
         "f_builtins",
         "f_back",
+        "f_code",
         "tb_frame",
         "func_globals",
     ],
@@ -670,6 +692,10 @@ def test_attribute_d2_refuses_callable_attributes():
         )
     with pytest.raises(AttributeError):
         formulate.evaluate("(x).nonexistent_attr", {"x": x})
+    # Guard is enforced in _getattr even when an Attribute AST is built directly
+    direct = formulate.AST.Attribute(formulate.AST.Symbol("x"), "__class__")
+    with pytest.raises(AttributeError, match="not allowed"):
+        direct.evaluate({"x": x})
 
 
 # --- Subscript and Slice ---
@@ -684,6 +710,7 @@ def test_attribute_d2_refuses_callable_attributes():
         ("x[1:]", "x[1:]"),
         ("x[:5]", "x[:5]"),
         ("x[:]", "x[:]"),
+        ("x[::]", "x[:]"),
         ("x[::2]", "x[::2]"),
         ("x[1:5:2]", "x[1:5:2]"),
         ("x[:, 0]", "x[:, 0]"),
@@ -725,6 +752,7 @@ def test_subscript_and_slice_evaluation():
     np.testing.assert_array_equal(formulate.evaluate("x[1:3]", {"x": x}), x[1:3])
     np.testing.assert_array_equal(formulate.evaluate("x[::2]", {"x": x}), x[::2])
     np.testing.assert_array_equal(formulate.evaluate("x[:]", {"x": x}), x[:])
+    np.testing.assert_array_equal(formulate.evaluate("x[::]", {"x": x}), x[::])
     np.testing.assert_array_equal(formulate.evaluate("x[:, 0]", {"x": x}), x[:, 0])
     np.testing.assert_array_equal(
         formulate.evaluate("x[1:4, ::-1]", {"x": x}), x[1:4, ::-1]
@@ -756,6 +784,7 @@ def test_subscript_and_slice_evaluation():
             "func(a, b=2, c='fast')",
         ),
         ("func(a=1)", "func(a=1)", "func(a=1)"),
+        ("f(a, b=1,)", "f(a, b=1)", "f(a, b=1)"),
     ],
 )
 def test_keyword_arguments_parse_and_roundtrip(source, expected_python, expected_str):
@@ -788,12 +817,14 @@ def test_keyword_arguments_invalid_syntax(bad):
 
 
 def test_keyword_arguments_rejected_by_getter_and_op_functions():
-    with pytest.raises(TypeError, match="positional argument"):
-        formulate.from_python("get(name='x')", getter="get")
-    with pytest.raises(ValueError, match='"neg" takes 1 argument'):
-        formulate.from_python("neg(x, a=1)")
-    with pytest.raises(ValueError, match='"logical_and" takes 2 arguments'):
-        formulate.from_python("logical_and(a, b, c=1)")
+    with pytest.raises(TypeError, match="does not accept keyword arguments"):
+        formulate.from_python("get(x='a')", getter="get")
+    with pytest.raises(ValueError, match='"neg" does not accept keyword arguments'):
+        formulate.from_python("neg(x=1)")
+    with pytest.raises(
+        ValueError, match='"logical_and" does not accept keyword arguments'
+    ):
+        formulate.from_python("logical_and(a, b=c)")
 
 
 def test_keyword_arguments_evaluation():
@@ -862,6 +893,34 @@ def test_user_functions_shadow_builtins_and_skip_arities():
         formulate.evaluate("sum(x, y)", {"x": x, "y": y}, functions=funcs),
         x + y,
     )
+    # Trailing-comma call with keyword argument
+    assert (
+        formulate.evaluate(
+            "f(a, b=1,)", {"a": 10}, functions={"f": lambda a, b=0: a + b}
+        )
+        == 11
+    )
+    # Shadowing a built-in via an alias (e.g. atan2 -> arctan2)
+    np.testing.assert_allclose(
+        formulate.evaluate(
+            "atan2(y, x)",
+            {"x": x, "y": y},
+            functions={"atan2": lambda a, b: a - b},
+        ),
+        y - x,
+    )
+    # Explicit canonical key takes precedence over alias when both are passed
+    np.testing.assert_allclose(
+        formulate.evaluate(
+            "atan2(y, x)",
+            {"x": x, "y": y},
+            functions={
+                "atan2": lambda a, b: a - b,
+                "arctan2": lambda a, b: a + b,
+            },
+        ),
+        y + x,
+    )
 
 
 def test_d4_bare_name_resolution_order():
@@ -929,10 +988,17 @@ def test_numexpr_engine_with_user_functions():
         formulate.evaluate(
             "foo(x)", {"x": x}, engine="numexpr", functions={"foo": lambda a: a}
         )
-    # Shadowing a called built-in fails in NumExpr
+    # Shadowing a called built-in fails in NumExpr (including via alias)
     with pytest.raises(ValueError, match=r"Custom 'functions' .* NumExpr"):
         formulate.evaluate(
             "sin(x)", {"x": x}, engine="numexpr", functions={"sin": lambda a: a}
+        )
+    with pytest.raises(ValueError, match=r"Custom 'functions' .* NumExpr"):
+        formulate.evaluate(
+            "atan2(x, x)",
+            {"x": x},
+            engine="numexpr",
+            functions={"atan2": lambda a, _b: a},
         )
     # Passing an unused user function does not block NumExpr
     np.testing.assert_allclose(

@@ -53,15 +53,37 @@ _UNSAFE_ATTRIBUTES = frozenset(
         "gi_frame",
         "gi_code",
         "cr_frame",
+        "cr_code",
         "ag_frame",
+        "ag_code",
         "f_globals",
         "f_locals",
         "f_builtins",
         "f_back",
+        "f_code",
         "tb_frame",
         "func_globals",
     }
 )
+
+
+def _normalize_user_functions(
+    functions: Mapping[str, Callable[..., Any]] | None,
+) -> dict[str, Callable[..., Any]]:
+    """Map user function names and any built-in aliases to canonical names.
+
+    An explicit canonical key in `functions` takes precedence over an alias
+    (for example ``{"atan2": f, "arctan2": g}`` keeps ``g`` for ``arctan2``).
+    """
+    if not functions:
+        return {}
+    resolved = dict(functions)
+    for name, fn in functions.items():
+        if (
+            canonical := FUNCTION_ALIASES.get(name)
+        ) is not None and canonical not in resolved:
+            resolved[canonical] = fn
+    return resolved
 
 
 def _getattr(attr: str, obj: Any) -> Any:
@@ -641,7 +663,7 @@ def _evaluate_python(
 ) -> Any:
     operators, builtin_functions, constants = _python_tables()
     builtin_values = _python_builtin_values()
-    user_functions = functions or {}
+    user_functions = _normalize_user_functions(functions)
 
     def evaluator(values: Mapping[str, Any]) -> _Evaluator:
         return _Evaluator(
@@ -702,8 +724,8 @@ def _evaluate_numexpr(
     # Imported here because the AST module imports this one.
     from .AST import Call, Symbol  # noqa: PLC0415
 
-    if functions:
-        shadowed_funcs = [name for name in ast.functions if name in functions]
+    if user_functions := _normalize_user_functions(functions):
+        shadowed_funcs = [name for name in ast.functions if name in user_functions]
         if shadowed_funcs:
             names = ", ".join(repr(name) for name in shadowed_funcs)
             msg = (

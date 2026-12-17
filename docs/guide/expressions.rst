@@ -285,10 +285,11 @@ recognized as constants — not lowercase ``true``/``false`` or ROOT/NumExpr
 aliases such as ``e_num`` or ``twopi`` (pass ``recognize_constants=False`` to
 leave only ``True`` and ``False`` as constants).
 As in NumPy, ``min``, ``max`` and ``sum`` reduce a single array (each entry,
-like ROOT's ``Min$``, ``Max$`` and ``Sum$``), so Python's two-argument
-``max(a, b)`` is refused with a hint: the element-wise form is
-``np.maximum(a, b)`` (or ``np.minimum(a, b)``), which converts to
-``TMath::Max``/``TMath::Min``.
+like ROOT's ``Min$``, ``Max$`` and ``Sum$``), so evaluating built-in
+two-argument ``max(a, b)`` raises ``ValueError`` with a hint pointing to
+``np.maximum(a, b)`` / ``np.minimum(a, b)`` (which convert to
+``TMath::Max``/``TMath::Min``), unless ``min``/``max`` is shadowed via
+``functions=``.
 
 A dash below means the language has no faithful equivalent, and converting such
 an expression to it raises ``ValueError`` rather than approximating.

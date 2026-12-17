@@ -943,6 +943,13 @@ class Call(AST):
             display = FUNCTION_DISPLAY_NAMES.get(self.function, self.function)
             plural = "" if expected == 1 else "s"
             msg = f'Function "{display}" takes {expected} argument{plural}, not {got}.'
+            if self.function in ("min", "max"):
+                pairwise = "np.minimum" if self.function == "min" else "np.maximum"
+                msg = (
+                    f'Function "{display}" takes 1 argument (it reduces each '
+                    f"entry), not {got}. For the element-wise {self.function} "
+                    f"of two arrays, use {pairwise}(a, b)."
+                )
             raise ValueError(msg)
 
     def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:

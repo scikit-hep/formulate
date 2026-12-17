@@ -325,9 +325,11 @@ def _expand_python_func(
     pos_nodes, kw_names, kw_nodes = _split_python_args(arguments)
 
     if getter is not None and raw_name == getter:
-        if kw_names or len(pos_nodes) != 1:
-            total = len(pos_nodes) + len(kw_names)
-            msg = f"{getter}() takes exactly 1 positional argument, got {total}."
+        if kw_names:
+            msg = f"{getter}() does not accept keyword arguments."
+            raise TypeError(msg)
+        if len(pos_nodes) != 1:
+            msg = f"{getter}() takes exactly 1 argument, got {len(pos_nodes)}."
             raise TypeError(msg)
         target = _unwrap_string_literal(pos_nodes[0])
         if target is None:
@@ -361,27 +363,22 @@ def _expand_python_func(
         unary_op_table = _PYTHON_UNARY_OP_FUNCS
 
     if (unary_op := unary_op_table.get(bare)) is not None:
-        if kw_names or len(pos_nodes) != 1:
-            total = len(pos_nodes) + len(kw_names)
-            msg = f'Function "{bare}" takes 1 argument, not {total}.'
+        if kw_names:
+            msg = f'Function "{bare}" does not accept keyword arguments.'
+            raise ValueError(msg)
+        if len(pos_nodes) != 1:
+            msg = f'Function "{bare}" takes 1 argument, not {len(pos_nodes)}.'
             raise ValueError(msg)
         return pos_nodes, functools.partial(AST.UnaryOperator, unary_op)
 
     if (binary_op := _PYTHON_BINARY_OP_FUNCS.get(bare)) is not None:
-        if kw_names or len(pos_nodes) != 2:
-            total = len(pos_nodes) + len(kw_names)
-            msg = f'Function "{bare}" takes 2 arguments, not {total}.'
+        if kw_names:
+            msg = f'Function "{bare}" does not accept keyword arguments.'
+            raise ValueError(msg)
+        if len(pos_nodes) != 2:
+            msg = f'Function "{bare}" takes 2 arguments, not {len(pos_nodes)}.'
             raise ValueError(msg)
         return pos_nodes, functools.partial(AST.BinaryOperator, binary_op)
-
-    if bare in ("min", "max") and len(pos_nodes) != 1:
-        pairwise = "np.minimum" if bare == "min" else "np.maximum"
-        msg = (
-            f'Function "{raw_name}" takes 1 argument (it reduces each entry), '
-            f"not {len(pos_nodes)}. For the element-wise {bare} of two arrays, "
-            f"use {pairwise}(a, b)."
-        )
-        raise ValueError(msg)
 
     canonical = func_table.get(bare)
     if canonical is None:

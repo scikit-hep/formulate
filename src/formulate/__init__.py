@@ -243,9 +243,9 @@ def from_python(
         ``lambda`` or ``None``.
     :raises TypeError: if `getter` is called with the wrong number of arguments
         or a non-string-literal argument.
-    :raises ValueError: if ``min``/``max`` (which are single-argument array
-        reductions here) or ``logical_and``/``logical_or``/``logical_not`` are
-        called with the wrong number of arguments.
+    :raises ValueError: if ``neg``/``negative`` or
+        ``logical_and``/``logical_or``/``logical_not`` are called with the
+        wrong number of arguments or with keyword arguments.
     :raises UnknownNameError: if `exp` calls an unknown ``np.``/``numpy.``
         function. Bare unknown call targets such as ``foo(x)`` are parsed as
         user function calls and resolved at evaluation time.
