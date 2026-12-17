@@ -2226,25 +2226,64 @@ def test_special_gamma_and_lgamma_accuracy():
             atol=1e-14,
         )
 
-    # Poles, infinities, NaN, and overflow
+    # Poles, infinities, NaN, and overflow (including |x| >= 738.6 where
+    # exp(-t) underflows to 0 while t**half_exp overflows to inf)
     special = np.array(
-        [-np.inf, -2.0, -1.0, -0.0, 0.0, 1.0, 2.0, 200.0, np.inf, np.nan]
+        [
+            -np.inf,
+            -1000.5,
+            -2.0,
+            -1.0,
+            -0.0,
+            0.0,
+            1.0,
+            2.0,
+            200.0,
+            1000.0,
+            np.inf,
+            np.nan,
+        ]
     )
     g = formulate.evaluate("gamma(x)", {"x": special})
     np.testing.assert_equal(
         g,
         np.array(
-            [np.nan, np.nan, np.nan, -np.inf, np.inf, 1.0, 1.0, np.inf, np.inf, np.nan]
+            [
+                np.nan,
+                0.0,
+                np.nan,
+                np.nan,
+                -np.inf,
+                np.inf,
+                1.0,
+                1.0,
+                np.inf,
+                np.inf,
+                np.inf,
+                np.nan,
+            ]
         ),
     )
+    assert g[1] == 0.0
+    assert math.isfinite(g[1])
     lg = formulate.evaluate("lgamma(x)", {"x": special})
     np.testing.assert_equal(
-        lg[:7], np.array([np.inf, np.inf, np.inf, np.inf, np.inf, 0.0, 0.0])
+        lg[[0, 2, 3, 4, 5, 6, 7]],
+        np.array([np.inf, np.inf, np.inf, np.inf, np.inf, 0.0, 0.0]),
     )
-    assert math.isfinite(lg[7])
-    assert math.isinf(lg[8])
-    assert lg[8] > 0
-    assert math.isnan(lg[9])
+    assert math.isfinite(lg[8])
+    assert math.isfinite(lg[9])
+    assert math.isinf(lg[10])
+    assert lg[10] > 0
+    assert math.isnan(lg[11])
+
+    # float32 overflow casts to inf without emitting RuntimeWarning
+    overflow_f32 = formulate.evaluate(
+        "gamma(x)", {"x": np.array([40.0], dtype=np.float32)}
+    )
+    assert overflow_f32.dtype == np.float32
+    assert math.isinf(overflow_f32[0])
+    assert overflow_f32[0] > 0
 
 
 def test_special_factorial_accuracy():
@@ -2253,8 +2292,8 @@ def test_special_factorial_accuracy():
     np.testing.assert_allclose(
         formulate.evaluate("factorial(n)", {"n": ns}), ref, rtol=1e-12
     )
-    # Fractional, negative, overflow, inf, nan
-    vals = np.array([-2.0, -0.5, 0.0, 0.5, 5.0, 171.0, np.inf, np.nan])
+    # Fractional, negative, overflow (including large x >= 738.6), inf, nan
+    vals = np.array([-2.0, -0.5, 0.0, 0.5, 5.0, 171.0, 1000.0, np.inf, np.nan])
     got = formulate.evaluate("factorial(x)", {"x": vals})
     assert math.isnan(got[0])
     assert math.isnan(got[1])
@@ -2265,7 +2304,9 @@ def test_special_factorial_accuracy():
     assert got[5] > 0
     assert math.isinf(got[6])
     assert got[6] > 0
-    assert math.isnan(got[7])
+    assert math.isinf(got[7])
+    assert got[7] > 0
+    assert math.isnan(got[8])
 
 
 @pytest.mark.parametrize(

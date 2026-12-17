@@ -61,6 +61,7 @@ class _Backend:
     constants: dict[str, Any]
     function_prefix: str = ""
     pow_as_operator: bool = False
+    single_arg_round: bool = False
     unparenthesized_ops: frozenset[str] = frozenset()
     # Operators written as a function call instead of a symbol, mapped to the
     # function name. Take precedence over operator_symbols.
@@ -90,6 +91,7 @@ _NUMEXPR = _Backend(
     functions=NUMEXPR_FUNCTIONS,
     constants=NUMEXPR_CONSTANTS,
     pow_as_operator=True,
+    single_arg_round=True,
     index_format=None,
     encode_invalid_names=True,
 )
@@ -739,7 +741,7 @@ class Call(AST):
                 raise ValueError(msg)
             return lambda base, exponent: f"({base} ** {exponent})"
         if (
-            backend.name == "NumExpr"
+            backend.single_arg_round
             and self.function == "round"
             and len(self.arguments) != 1
         ):

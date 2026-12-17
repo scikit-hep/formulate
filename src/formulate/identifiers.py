@@ -373,13 +373,15 @@ ARITIES: dict[str, int | tuple[int, ...]] = {
 """How many arguments each function takes, for every function that
 :func:`formulate.evaluate` can compute with either engine.
 
-Checked before anything is computed. A NumPy ufunc would otherwise take an
-extra argument as the array to write its result into, so ``sqrt(x, y)`` would
-overwrite ``y``, and NumExpr's own errors for a wrong count name its opcodes
-rather than the function. NumExpr's reductions take an optional axis, which is
-not accepted here: which axes are reduced is fixed, as in ROOT. Converting an
-expression does not check this table, so a function missing from it can still
-be translated with any number of arguments."""
+An ``int`` requires that exact argument count; a ``tuple`` lists multiple
+accepted counts (for example, ``round`` takes 1 or 2 arguments). Checked before
+anything is computed. A NumPy ufunc would otherwise take an extra argument as
+the array to write its result into, so ``sqrt(x, y)`` would overwrite ``y``,
+and NumExpr's own errors for a wrong count name its opcodes rather than the
+function. NumExpr's reductions take an optional axis, which is not accepted
+here: which axes are reduced is fixed, as in ROOT. Converting an expression
+does not check this table, so a function missing from it can still be
+translated with any number of arguments."""
 
 # https://numexpr.readthedocs.io/en/latest/user_guide.html#supported-functions
 NUMEXPR_FUNCTIONS = {

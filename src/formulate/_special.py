@@ -114,7 +114,8 @@ def _apply_kernel(kernel: Callable[[Any], Any], value: Any) -> Any:
         raw = np.asarray(arr)
         result = kernel(raw.astype(np.float64, copy=False))
         if raw.dtype.kind == "f" and raw.dtype.itemsize < 8:
-            return result.astype(raw.dtype)
+            with np.errstate(over="ignore"):
+                return result.astype(raw.dtype)
         return result
 
     ak = sys.modules.get("awkward")
@@ -127,7 +128,7 @@ def _apply_kernel(kernel: Callable[[Any], Any], value: Any) -> Any:
 
         return ak.transform(transform, value)
 
-    if hasattr(value, "iloc"):
+    if hasattr(value, "iloc") and hasattr(value, "name"):
         return type(value)(run(value.to_numpy()), index=value.index, name=value.name)
 
     if isinstance(value, np.ndarray) and value.dtype == object:
@@ -219,6 +220,9 @@ def _gamma_kernel(x: Any) -> Any:
         half_exp = 0.5 * (z - 0.5)
         t_half = np.power(t, half_exp)
         g = _SQRT_2PI * t_half * np.exp(-t) * t_half * series
+        # For large z (> 172), exp(-t) underflows to 0 while t_half overflows
+        # to inf, producing inf * 0 = nan; Gamma(z) overflows float64 there.
+        g = np.where(z > 172.0, np.inf, g)
 
         # Reflection: Gamma(x) = pi / (sin(pi * x) * Gamma(1 - x)).
         # Shift by round(x) first so sin(pi * x) stays accurate at large |x|.
