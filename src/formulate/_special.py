@@ -101,17 +101,27 @@ _SQRT_2PI = math.sqrt(2.0 * math.pi)
 _LOG_PI = math.log(math.pi)
 
 
-def _apply_kernel(kernel: Callable[[Any], Any], value: Any) -> Any:
+def _apply_kernel(kernel: Callable[[Any], Any], value: Any, name: str) -> Any:
     """Apply a float64 NumPy kernel while preserving the caller's container.
 
     Handles awkward arrays (arbitrary nesting and option types), pandas Series
     (preserving index and name), NumPy object arrays (jagged ``library='np'``
     branches), NumPy ndarrays (keeping float32/float16 precision), and scalars.
+    `name` is the function's name for the error raised on complex or other
+    non-real input, which the float64 cast would otherwise silently mangle.
     """
     np = extras.numpy()
 
     def run(arr: Any) -> Any:
         raw = np.asarray(arr)
+        if raw.dtype.kind not in "biuf":
+            # Casting would drop an imaginary part (or fail on strings) with
+            # at most a warning; the kernels are real-valued only.
+            msg = (
+                f'Function "{name}" supports only real numbers, '
+                f"not values of dtype {raw.dtype}."
+            )
+            raise TypeError(msg)
         result = kernel(raw.astype(np.float64, copy=False))
         if raw.dtype.kind == "f" and raw.dtype.itemsize < 8:
             with np.errstate(over="ignore"):
@@ -132,8 +142,14 @@ def _apply_kernel(kernel: Callable[[Any], Any], value: Any) -> Any:
         return type(value)(run(value.to_numpy()), index=value.index, name=value.name)
 
     if isinstance(value, np.ndarray) and value.dtype == object:
+        # Assign entry by entry: assigning a list of equal-length arrays at
+        # once would make NumPy stack them and spread their numbers over the
+        # slots, one number per entry.
         out = np.empty(value.shape, dtype=object)
-        out.flat = [run(item) for item in value.flat]
+        for index in np.ndindex(value.shape):
+            item = value[index]
+            result = run(item)
+            out[index] = result[()] if np.ndim(item) == 0 else result
         return out
 
     result = run(value)
@@ -270,24 +286,24 @@ def _factorial_kernel(x: Any) -> Any:
 
 def erf(x: Any) -> Any:
     """Element-wise error function."""
-    return _apply_kernel(_erf_kernel, x)
+    return _apply_kernel(_erf_kernel, x, "erf")
 
 
 def erfc(x: Any) -> Any:
     """Element-wise complementary error function ``1 - erf(x)``."""
-    return _apply_kernel(_erfc_kernel, x)
+    return _apply_kernel(_erfc_kernel, x, "erfc")
 
 
 def gamma(x: Any) -> Any:
     """Element-wise gamma function."""
-    return _apply_kernel(_gamma_kernel, x)
+    return _apply_kernel(_gamma_kernel, x, "gamma")
 
 
 def lgamma(x: Any) -> Any:
     """Element-wise natural logarithm of ``|gamma(x)|``."""
-    return _apply_kernel(_lgamma_kernel, x)
+    return _apply_kernel(_lgamma_kernel, x, "lngamma")
 
 
 def factorial(x: Any) -> Any:
     """Element-wise factorial ``gamma(x + 1)`` for ``x >= 0``."""
-    return _apply_kernel(_factorial_kernel, x)
+    return _apply_kernel(_factorial_kernel, x, "factorial")

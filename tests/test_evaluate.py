@@ -2372,6 +2372,53 @@ def test_special_functions_preserve_containers_and_dtypes(expr, ref_fn):
     np.testing.assert_allclose(res_fake.values, [ref_fn(0.5), ref_fn(1.5)], rtol=1e-12)
 
 
+@pytest.mark.parametrize("func", ["erf", "erfc", "factorial", "gamma", "lgamma"])
+def test_special_functions_keep_equal_length_object_entries_apart(func):
+    # Equal-length entries would be stacked by NumPy if assigned all at once
+    obj = np.empty(3, dtype=object)
+    obj[0] = np.array([0.5, 1.0])
+    obj[1] = np.array([0.1, 0.2])
+    obj[2] = np.array([1.5, 2.5])
+    result = formulate.evaluate(f"{func}(x)", {"x": obj})
+    assert result.dtype == object
+    assert result.shape == (3,)
+    for entry, values in zip(result, obj, strict=True):
+        expected = formulate.evaluate(f"{func}(x)", {"x": values})
+        np.testing.assert_array_equal(entry, expected)
+
+    # Scalar entries stay scalars, and object arrays keep their shape
+    scalars = np.array([0.5, 1.5], dtype=object)
+    result = formulate.evaluate(f"{func}(x)", {"x": scalars})
+    assert np.ndim(result[0]) == 0
+    grid = np.empty((2, 1), dtype=object)
+    grid[0, 0] = np.array([1.0])
+    grid[1, 0] = np.array([2.0, 3.0])
+    assert formulate.evaluate(f"{func}(x)", {"x": grid}).shape == (2, 1)
+
+
+@pytest.mark.parametrize("func", ["erf", "erfc", "factorial", "gamma", "lgamma"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        np.array([1 + 1j]),
+        1 + 1j,
+        np.array(["a"]),
+        np.array([np.array([1j])], dtype=object),
+    ],
+    ids=["complex-array", "complex-scalar", "strings", "complex-object-entry"],
+)
+def test_special_functions_refuse_non_real_input(func, value):
+    canonical = "lngamma" if func == "lgamma" else func
+    with pytest.raises(TypeError, match=f'"{canonical}" supports only real numbers'):
+        formulate.evaluate(f"{func}(x)", {"x": value})
+
+
+def test_special_functions_refuse_complex_results_of_the_expression():
+    data = {"a": np.array([1.0]), "b": np.array([1.0])}
+    with pytest.raises(TypeError, match="supports only real numbers"):
+        formulate.evaluate("gamma(complex(a, b))", data)
+
+
 def test_special_functions_work_via_root_syntax():
     x = np.array([0.5, 1.5, 2.5])
     np.testing.assert_allclose(
