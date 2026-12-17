@@ -54,8 +54,10 @@ Pipeline, in order:
    precedence: ROOT follows C++ (bitwise `&`/`|` bind looser than comparisons and `&&`/`||`
    looser still, `^` is exponentiation, `!` is logical not, there is no `~`), NumExpr follows
    Python (`&`/`|` bind tighter than comparisons, `^` is XOR, chained comparisons are rejected),
-   and Python adds `//`, `<<`, `>>`, and string literals (while still rejecting `and`/`or`/`not`,
-   chained comparisons, and `a if c else b` with hints).
+   and Python adds `//`, `<<`, `>>`, string literals, postfix attribute access (`.attr`,
+   never callable), subscripting/slicing (`x[0]`, `x[1:5]`, `x[:, 0]`), keyword arguments
+   (`round(x, decimals=1)`), and arbitrary bare user function calls (while still rejecting
+   `and`/`or`/`not`, chained comparisons, and `a if c else b` with hints).
    Rule aliases (`-> add`, `-> inv`, `-> multi_out`) are the canonical operator names used
    downstream. Logical and bitwise operators are distinct canonical names: ROOT's `&&`/`||`/`!`
    are `and`/`or`/`inv`, while `&`/`|`/`~`/`^` (bitwise in both languages) are
@@ -66,8 +68,8 @@ Pipeline, in order:
    Unknown names raise here. `toast` itself is one `_traversal.fold` call; `_expand` is what
    handles a single parse-tree node, returning the children still to convert plus a builder
    that assembles the AST node from them.
-3. **`AST.py`** — seven frozen dataclass node types (`Literal`, `Symbol`, `UnaryOperator`,
-   `BinaryOperator`, `Matrix`, `Call`, `ToFloat`) plus a `_Backend` descriptor. A node type implements
+3. **`AST.py`** — ten frozen dataclass node types (`Literal`, `Symbol`, `UnaryOperator`,
+   `BinaryOperator`, `Matrix`, `Attribute`, `Slice`, `Subscript`, `Call`, `ToFloat`) plus a `_Backend` descriptor. A node type implements
    exactly four things: `_children()`, `_format(*parts)` for `str()`,
    `_serializer(backend)`, which returns the builder that joins its already-serialized
    children, and `_evaluator(evaluator)`, the same for computing it (see 5). Every

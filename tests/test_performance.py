@@ -103,6 +103,31 @@ def test_deeply_nested_calls_survive_every_walk():
     assert parsed.evaluate({"a": np.array([1.0])}) == 1.0
 
 
+def test_deeply_nested_python_constructs_survive_every_walk():
+    """`Attribute`, `Subscript`, and `Call.keywords` must also stay strictly iterative."""
+    # Deeply nested attributes
+    attr_expr = "(a)" + ".next" * DEEP_NESTING
+    parsed_attr = formulate.from_python(attr_expr)
+    assert str(parsed_attr).count(".next") == DEEP_NESTING
+    assert parsed_attr.to_python().count(".next") == DEEP_NESTING
+    assert sum(1 for _ in parsed_attr.walk()) == DEEP_NESTING + 1
+
+    # Deeply nested subscripts
+    sub_expr = "a" + "[0]" * DEEP_NESTING
+    parsed_sub = formulate.from_python(sub_expr)
+    assert str(parsed_sub).count("[0]") == DEEP_NESTING
+    assert parsed_sub.to_python().count("[0]") == DEEP_NESTING
+    assert sum(1 for _ in parsed_sub.walk()) == 2 * DEEP_NESTING + 1
+
+    # Deeply nested keyword arguments
+    kw_expr = "f(k=" * DEEP_NESTING + "a" + ")" * DEEP_NESTING
+    parsed_kw = formulate.from_python(kw_expr)
+    assert str(parsed_kw).count("k=") == DEEP_NESTING
+    assert parsed_kw.to_python().count("k=") == DEEP_NESTING
+    assert sum(1 for _ in parsed_kw.walk()) == DEEP_NESTING + 1
+    assert parsed_kw.evaluate({"a": 1}, functions={"f": lambda k: k}) == 1
+
+
 @pytest.mark.parametrize(
     ("name", "length", "parse", "serialize"),
     [

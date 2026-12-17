@@ -226,19 +226,40 @@ what lets it be the one operator that is never parenthesized: were it allowed
 to nest, ``(a:b)+c`` would have to serialize as ``a : b + c`` and would read
 back as ``a:(b+c)``.
 
-Indexing
-----------------
+Indexing and slicing
+--------------------
 
 ROOT indexes with one bracket pair per dimension and Python with a single
-comma-separated pair; formulate translates between the two spellings:
+comma-separated pair; formulate translates ROOT's per-entry indexing between
+the two spellings:
 
 .. jupyter-execute::
 
    print(formulate.from_root("arr[0]").to_root())
    print(formulate.from_root("energies[i][j]").to_python())
 
+Python syntax (:func:`~formulate.from_python`) additionally supports full
+Python subscripting and slicing — ``x[0]``, ``x[-1]``, ``x[1:5]``, ``x[::2]``,
+``x[:, 0]``, ``x[1:4, ::-1]``, ``x[mask]``, ``(x + y)[0]`` and ``x[0][1]`` —
+represented as :class:`~formulate.AST.Subscript` and
+:class:`~formulate.AST.Slice` nodes separate from ROOT's per-entry
+:class:`~formulate.AST.Matrix`.
+
 NumExpr has no indexing at all — arrays are passed in whole, already sliced — so
-an indexed expression cannot be converted to it.
+indexed or sliced expressions cannot be converted to it, and Python
+subscripting/slicing cannot be converted to ROOT either.
+
+Attribute access
+----------------
+
+In Python syntax, dotted bare names such as ``jet.pt`` stay a single
+:class:`~formulate.AST.Symbol` (for split-branch and record lookup), while
+postfix ``.attr`` on a computed or parenthesized expression — such as
+``(x + y).real``, ``(x).real``, ``(x + 1).thing.other``, ``f(x).real`` or
+``x[0].real`` — parses as an :class:`~formulate.AST.Attribute` node.
+Attributes can never be called as methods (``(x).sum()`` and ``a.b()`` are
+parse errors), and attribute access is refused by ``to_root()`` and
+``to_numexpr()``.
 
 Functions
 ----------------
@@ -251,13 +272,18 @@ table of aliases, so ``TMath::ATan2(y, x)``, ``atan2(y, x)`` and
 ``lngamma``, and the
 ``asin``/``acos``/``atan``/``atan2``/``asinh``/``acosh``/``atanh`` spellings of
 the inverse trigonometric functions. In Python syntax (:func:`~formulate.from_python`),
-names are **case-sensitive** (``sin(x)`` works, ``Sin(x)`` is unknown),
+names are **case-sensitive** (``sin(x)`` works, ``Sin(x)`` is not a built-in),
 ``np.`` and ``numpy.`` prefixes are accepted on known functions and constants,
-and only ``True``, ``False``, formulate's canonical constants (``pi``, ``tau``,
-``inf``, ``nan``, etc.) and ``np.``/``numpy.`` constants are recognized as
-constants — not lowercase ``true``/``false`` or ROOT/NumExpr aliases such as
-``e_num`` or ``twopi`` (pass ``recognize_constants=False`` to leave only
-``True`` and ``False`` as constants).
+keyword arguments are supported (``round(x / 3, decimals=1)``,
+``func(a, b=2, c="fast")``; refused by ``to_root()`` and ``to_numexpr()``), and
+any bare call target ``f(...)`` parses as a :class:`~formulate.AST.Call` even
+if formulate does not know ``f`` (rendered verbatim by ``to_python()`` and
+resolved via ``functions=`` at evaluation time; refused by ``to_root()`` and
+``to_numexpr()``). Only ``True``, ``False``, formulate's canonical constants
+(``pi``, ``tau``, ``inf``, ``nan``, etc.) and ``np.``/``numpy.`` constants are
+recognized as constants — not lowercase ``true``/``false`` or ROOT/NumExpr
+aliases such as ``e_num`` or ``twopi`` (pass ``recognize_constants=False`` to
+leave only ``True`` and ``False`` as constants).
 As in NumPy, ``min``, ``max`` and ``sum`` reduce a single array (each entry,
 like ROOT's ``Min$``, ``Max$`` and ``Sum$``), so Python's two-argument
 ``max(a, b)`` is refused with a hint: the element-wise form is

@@ -345,8 +345,18 @@ def test_from_python_logical_functions_check_arity():
 
 def test_from_python_case_sensitivity():
     assert formulate.from_python("sin(x)").to_python() == "np.sin(x)"
-    for bad in ("Sin(x)", "SQRT(x)", "NP.sqrt(x)", "Numpy.sin(x)", "np.Sin(x)"):
+    # Bare mismatched-case names parse as user functions, not built-ins
+    for user_call in ("Sin(x)", "SQRT(x)"):
+        parsed = formulate.from_python(user_call)
+        assert parsed.to_python() == user_call
         with pytest.raises(formulate.UnknownNameError):
+            parsed.evaluate({"x": np.array([1.0])})
+    # Unknown np./numpy. names fail at parse time
+    with pytest.raises(formulate.UnknownNameError):
+        formulate.from_python("np.Sin(x)")
+    # Dotted non-numpy calls are method calls and rejected at parse time
+    for bad in ("NP.sqrt(x)", "Numpy.sin(x)", "x.sum()"):
+        with pytest.raises(formulate.ParseError, match="Method calls"):
             formulate.from_python(bad)
 
 
@@ -404,7 +414,7 @@ def test_from_python_string_literals():
 
 
 def test_from_python_float_call_only_folds_special_strings():
-    for bad in (
+    for non_special in (
         "float(x)",
         "float(1)",
         "float('1.5')",
@@ -412,9 +422,13 @@ def test_from_python_float_call_only_folds_special_strings():
         "float(-'inf')",
         "float(+'inf')",
         "float(~'nan')",
+        "float(x='inf')",
     ):
+        parsed = formulate.from_python(non_special)
+        assert parsed.named_constants == set()
+        assert parsed.functions == {"float"}
         with pytest.raises(formulate.UnknownNameError) as excinfo:
-            formulate.from_python(bad)
+            parsed.evaluate({"x": 1})
         assert excinfo.value.name == "float"
 
 
@@ -449,9 +463,12 @@ def test_from_python_getter():
     assert simple.to_root() == "(x + 1)"
     assert simple.to_numexpr() == "(x + 1)"
 
-    # Without getter=, get() is unknown
-    with pytest.raises(formulate.UnknownNameError):
-        formulate.from_python("get('x')")
+    # Without getter=, get() parses as a user function and fails on evaluate
+    parsed_get = formulate.from_python("get('x')")
+    assert parsed_get.functions == {"get"}
+    with pytest.raises(formulate.UnknownNameError) as excinfo:
+        parsed_get.evaluate()
+    assert excinfo.value.name == "get"
 
 
 @pytest.mark.parametrize(
@@ -530,3 +547,397 @@ def test_from_python_new_operators_evaluate_and_refuse_other_backends():
             parsed.to_numexpr()
         with pytest.raises(ValueError, match="not supported in NumExpr"):
             parsed.evaluate({"x": x}, engine="numexpr")
+
+
+# --- Attribute access and D2 security ---
+
+
+@pytest.mark.parametrize(
+    ("source", "expected_python", "expected_str"),
+    [
+        ("(x + y).real", "(x + y).real", "add(x, y).real"),
+        (
+            "(x + 1).thing.other",
+            "(x + 1).thing.other",
+            "add(x, 1).thing.other",
+        ),
+        ("(x).real", "(x).real", "x.real"),
+        ("(1).real", "(1).real", "1.real"),
+        ("f(x).real", "f(x).real", "f(x).real"),
+        ("x[0].real", "x[0].real", "x[0].real"),
+        ("(x + 1).thing[0]", "(x + 1).thing[0]", "add(x, 1).thing[0]"),
+    ],
+)
+def test_attribute_parse_format_and_roundtrip(source, expected_python, expected_str):
+    parsed = formulate.from_python(source)
+    assert str(parsed) == expected_str
+    rendered = parsed.to_python()
+    assert rendered == expected_python
+    assert formulate.from_python(rendered).to_python() == expected_python
+    ast.parse(rendered, mode="eval")
+    with pytest.raises(ValueError, match="not supported in ROOT"):
+        parsed.to_root()
+    with pytest.raises(ValueError, match="not supported in NumExpr"):
+        parsed.to_numexpr()
+
+
+def test_attribute_dotted_name_stays_symbol():
+    parsed = formulate.from_python("jet.pt")
+    assert isinstance(parsed, formulate.AST.Symbol)
+    assert parsed.variables == {"jet.pt"}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "(x).sum()",
+        "(x + y).real()",
+        "f(x)()",
+        "x[0]()",
+        "a.b()",
+        "a.b.c(1)",
+        "(x + 1).a.0",
+        "(x + 1).class",
+        "(x + 1).0",
+    ],
+)
+def test_attribute_cannot_be_called_or_invalid(bad):
+    with pytest.raises(formulate.ParseError):
+        formulate.from_python(bad)
+
+
+def test_attribute_evaluation():
+    x = np.array([1 + 2j, 3 - 4j])
+    y = np.array([2 + 1j, 1 + 4j])
+    np.testing.assert_array_equal(
+        formulate.evaluate("(x + y).real", {"x": x, "y": y}), (x + y).real
+    )
+    np.testing.assert_array_equal(formulate.evaluate("(x).imag", {"x": x}), x.imag)
+
+    class Box:
+        def __init__(self, other):
+            self.other = other
+
+    class Outer:
+        def __init__(self, thing):
+            self.thing = thing
+
+    data = {"x": Outer(Box(np.array([10, 20])))}
+    np.testing.assert_array_equal(
+        formulate.evaluate("(x).thing.other", data), np.array([10, 20])
+    )
+    assert formulate.evaluate("(x).thing.other[1]", data) == 20
+
+
+@pytest.mark.parametrize(
+    "attr",
+    [
+        "_private",
+        "__class__",
+        "__dict__",
+        "gi_frame",
+        "gi_code",
+        "cr_frame",
+        "ag_frame",
+        "f_globals",
+        "f_locals",
+        "f_builtins",
+        "f_back",
+        "tb_frame",
+        "func_globals",
+    ],
+)
+def test_attribute_d2_refuses_private_and_unsafe_names(attr):
+    class Obj:
+        pass
+
+    obj = Obj()
+    if not hasattr(obj, attr):
+        setattr(obj, attr, 123)
+    with pytest.raises(AttributeError, match="not allowed"):
+        formulate.evaluate(f"(x).{attr}", {"x": obj})
+
+
+def test_attribute_d2_refuses_callable_attributes():
+    x = np.array([1.0, 2.0])
+    with pytest.raises(AttributeError, match="callable attribute 'tofile'"):
+        formulate.evaluate("(x).tofile", {"x": x})
+    with pytest.raises(AttributeError, match="callable attribute 'sum'"):
+        formulate.evaluate(
+            "apply((x).sum)",
+            {"x": x},
+            functions={"apply": lambda fn: fn()},
+        )
+    with pytest.raises(AttributeError):
+        formulate.evaluate("(x).nonexistent_attr", {"x": x})
+
+
+# --- Subscript and Slice ---
+
+
+@pytest.mark.parametrize(
+    ("source", "expected_python"),
+    [
+        ("x[0]", "x[0]"),
+        ("x[-1]", "x[(-1)]"),
+        ("x[1:5]", "x[1:5]"),
+        ("x[1:]", "x[1:]"),
+        ("x[:5]", "x[:5]"),
+        ("x[:]", "x[:]"),
+        ("x[::2]", "x[::2]"),
+        ("x[1:5:2]", "x[1:5:2]"),
+        ("x[:, 0]", "x[:, 0]"),
+        ("x[1:4, ::-1]", "x[1:4, ::(-1)]"),
+        ("(x + y)[0]", "(x + y)[0]"),
+        ("x[0][1]", "x[0][1]"),
+        ("x[mask]", "x[mask]"),
+        ("x[0].real", "x[0].real"),
+        ("x[0] ** 2", "(x[0] ** 2)"),
+    ],
+)
+def test_subscript_and_slice_parse_and_roundtrip(source, expected_python):
+    parsed = formulate.from_python(source)
+    rendered = parsed.to_python()
+    assert rendered == expected_python
+    assert formulate.from_python(rendered).to_python() == expected_python
+    ast.parse(rendered, mode="eval")
+    with pytest.raises(ValueError, match="not supported in ROOT"):
+        parsed.to_root()
+    with pytest.raises(ValueError, match="not supported in NumExpr"):
+        parsed.to_numexpr()
+
+
+def test_slice_refused_directly_in_root_and_numexpr():
+    s = formulate.AST.Slice(formulate.AST.Literal(1), formulate.AST.Literal(5))
+    assert str(s) == "1:5"
+    assert s.to_python() == "1:5"
+    with pytest.raises(ValueError, match="Slicing is not supported in ROOT"):
+        s.to_root()
+    with pytest.raises(ValueError, match="Slicing is not supported in NumExpr"):
+        s.to_numexpr()
+
+
+def test_subscript_and_slice_evaluation():
+    x = np.arange(12).reshape(4, 3)
+    mask = np.array([True, False, True, False])
+    assert formulate.evaluate("x[0][1]", {"x": x}) == x[0][1]
+    assert formulate.evaluate("x[-1, -1]", {"x": x}) == x[-1, -1]
+    np.testing.assert_array_equal(formulate.evaluate("x[1:3]", {"x": x}), x[1:3])
+    np.testing.assert_array_equal(formulate.evaluate("x[::2]", {"x": x}), x[::2])
+    np.testing.assert_array_equal(formulate.evaluate("x[:]", {"x": x}), x[:])
+    np.testing.assert_array_equal(formulate.evaluate("x[:, 0]", {"x": x}), x[:, 0])
+    np.testing.assert_array_equal(
+        formulate.evaluate("x[1:4, ::-1]", {"x": x}), x[1:4, ::-1]
+    )
+    np.testing.assert_array_equal(
+        formulate.evaluate("x[mask]", {"x": x, "mask": mask}), x[mask]
+    )
+    np.testing.assert_array_equal(
+        formulate.evaluate("(x + 1)[0]", {"x": x}), (x + 1)[0]
+    )
+    with pytest.raises(ValueError, match="Subscript indexing is not supported"):
+        formulate.evaluate("x[0]", {"x": x}, engine="numexpr")
+
+
+# --- Keyword arguments ---
+
+
+@pytest.mark.parametrize(
+    ("source", "expected_python", "expected_str"),
+    [
+        (
+            "round(x / 3, decimals=1)",
+            "np.round((x / 3), decimals=1)",
+            "round(div(x, 3), decimals=1)",
+        ),
+        (
+            'func(a, b=2, c="fast")',
+            "func(a, b=2, c='fast')",
+            "func(a, b=2, c='fast')",
+        ),
+        ("func(a=1)", "func(a=1)", "func(a=1)"),
+    ],
+)
+def test_keyword_arguments_parse_and_roundtrip(source, expected_python, expected_str):
+    parsed = formulate.from_python(source)
+    assert str(parsed) == expected_str
+    rendered = parsed.to_python()
+    assert rendered == expected_python
+    assert formulate.from_python(rendered).to_python() == expected_python
+    ast.parse(rendered, mode="eval")
+    with pytest.raises(ValueError, match="Keyword arguments are not supported in ROOT"):
+        parsed.to_root()
+    with pytest.raises(
+        ValueError, match="Keyword arguments are not supported in NumExpr"
+    ):
+        parsed.to_numexpr()
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "func(a=1, 2)",
+        "func(a=1, a=2)",
+        "func(a.b=1)",
+        "func(class=1)",
+    ],
+)
+def test_keyword_arguments_invalid_syntax(bad):
+    with pytest.raises(formulate.ParseError):
+        formulate.from_python(bad)
+
+
+def test_keyword_arguments_rejected_by_getter_and_op_functions():
+    with pytest.raises(TypeError, match="positional argument"):
+        formulate.from_python("get(name='x')", getter="get")
+    with pytest.raises(ValueError, match='"neg" takes 1 argument'):
+        formulate.from_python("neg(x, a=1)")
+    with pytest.raises(ValueError, match='"logical_and" takes 2 arguments'):
+        formulate.from_python("logical_and(a, b, c=1)")
+
+
+def test_keyword_arguments_evaluation():
+    x = np.array([1.0, 2.0, 4.0])
+    np.testing.assert_allclose(
+        formulate.evaluate("round(x / 3, decimals=1)", {"x": x}),
+        np.round(x / 3, decimals=1),
+    )
+    # Built-in arity check includes keyword arguments (e.g. prevents sqrt(x, out=y))
+    with pytest.raises(ValueError, match='"sqrt" takes 1 argument, not 2'):
+        formulate.evaluate("sqrt(x, out=y)", {"x": x, "y": x})
+    with pytest.raises(ValueError, match='"round" takes 1 or 2 arguments, not 3'):
+        formulate.evaluate("round(x, 1, decimals=2)", {"x": x})
+
+
+# --- User functions and D4 resolution order ---
+
+
+def test_user_functions_parse_serialize_and_evaluate():
+    bare_call = formulate.from_python("scale(x)")
+    assert bare_call.functions == {"scale"}
+    assert bare_call.to_python() == "scale(x)"
+    with pytest.raises(ValueError, match='Function "scale" is not supported in ROOT'):
+        bare_call.to_root()
+    with pytest.raises(
+        ValueError, match='Function "scale" is not supported in NumExpr'
+    ):
+        bare_call.to_numexpr()
+
+    parsed = formulate.from_python("scale(x, factor=2, offset=1)")
+    assert parsed.functions == {"scale"}
+    assert parsed.variables == {"x"}
+    assert parsed.to_python() == "scale(x, factor=2, offset=1)"
+    with pytest.raises(ValueError, match="Keyword arguments are not supported in ROOT"):
+        parsed.to_root()
+    with pytest.raises(
+        ValueError, match="Keyword arguments are not supported in NumExpr"
+    ):
+        parsed.to_numexpr()
+
+    x = np.array([1.0, 2.0, 3.0])
+    funcs = {"scale": lambda arr, factor=1, offset=0: arr * factor + offset}
+    np.testing.assert_allclose(parsed.evaluate({"x": x}, functions=funcs), x * 2 + 1)
+    np.testing.assert_allclose(
+        formulate.evaluate("scale(x, factor=3)", {"x": x}, functions=funcs), x * 3
+    )
+
+    # Keyword names cannot be called as user functions
+    for kw in ("None(x)", "lambda(x)", "True(x)"):
+        with pytest.raises(formulate.ParseError, match="not a valid function name"):
+            formulate.from_python(kw)
+
+
+def test_user_functions_shadow_builtins_and_skip_arities():
+    x = np.array([1.0, 2.0, 3.0])
+    y = np.array([4.0, 5.0, 6.0])
+    funcs = {
+        "sin": lambda a, b, scale=1: (a + b) * scale,
+        "sum": lambda *args: sum(args),
+    }
+    np.testing.assert_allclose(
+        formulate.evaluate("sin(x, y, scale=2)", {"x": x, "y": y}, functions=funcs),
+        (x + y) * 2,
+    )
+    np.testing.assert_allclose(
+        formulate.evaluate("sum(x, y)", {"x": x, "y": y}, functions=funcs),
+        x + y,
+    )
+
+
+def test_d4_bare_name_resolution_order():
+    x = np.array([1.0, 4.0, 9.0])
+    y = np.array([0.0, 1.0, 0.0])
+
+    # Built-in functions as first-class values
+    apply_fn = lambda fn, *args: fn(*args)  # noqa: E731
+    np.testing.assert_allclose(
+        formulate.evaluate("apply(sqrt, x)", {"x": x}, functions={"apply": apply_fn}),
+        np.sqrt(x),
+    )
+    np.testing.assert_allclose(
+        formulate.evaluate(
+            "apply(np.sqrt, x)", {"x": x}, functions={"apply": apply_fn}
+        ),
+        np.sqrt(x),
+    )
+    np.testing.assert_allclose(
+        formulate.evaluate(
+            "apply(atan2, y, x)", {"x": x, "y": y}, functions={"apply": apply_fn}
+        ),
+        np.arctan2(y, x),
+    )
+    np.testing.assert_allclose(
+        formulate.evaluate("apply(neg, x)", {"x": x}, functions={"apply": apply_fn}),
+        -x,
+    )
+
+    # User functions shadow built-in functions as bare values
+    np.testing.assert_allclose(
+        formulate.evaluate(
+            "apply(sqrt, x)",
+            {"x": x},
+            functions={"apply": apply_fn, "sqrt": lambda a: a * 10},
+        ),
+        x * 10,
+    )
+
+    # Variables shadow user functions and built-in functions as bare values
+    np.testing.assert_allclose(
+        formulate.evaluate(
+            "sqrt + 1",
+            {"sqrt": x},
+            functions={"sqrt": lambda a: a * 10},
+        ),
+        x + 1,
+    )
+
+    # User functions shadow bare constants when not in variables
+    assert (
+        formulate.evaluate(
+            "call_it(pi)",
+            {},
+            functions={"call_it": lambda f: f(), "pi": lambda: 42},
+        )
+        == 42
+    )
+
+
+def test_numexpr_engine_with_user_functions():
+    x = np.array([1.0, 2.0, 3.0])
+    # Calling an unknown user function fails in NumExpr
+    with pytest.raises(ValueError, match=r"Custom 'functions' .* NumExpr"):
+        formulate.evaluate(
+            "foo(x)", {"x": x}, engine="numexpr", functions={"foo": lambda a: a}
+        )
+    # Shadowing a called built-in fails in NumExpr
+    with pytest.raises(ValueError, match=r"Custom 'functions' .* NumExpr"):
+        formulate.evaluate(
+            "sin(x)", {"x": x}, engine="numexpr", functions={"sin": lambda a: a}
+        )
+    # Passing an unused user function does not block NumExpr
+    np.testing.assert_allclose(
+        formulate.evaluate(
+            "x + 1", {"x": x}, engine="numexpr", functions={"unused": lambda a: a}
+        ),
+        x + 1,
+    )

@@ -46,8 +46,14 @@ factor: pow
       | "~" factor -> bitnot
 
 # Note that this is the only operation that groups from the right.
-pow: atom
-   | atom "**" factor -> pow
+pow: postfix
+   | postfix "**" factor -> pow
+
+# Attribute access and subscripting bind tighter than ** and never allow a
+# call trailer afterwards, so an attribute can never be called as a method.
+postfix: atom
+       | postfix "." NAME -> attr
+       | postfix "[" subscript_list "]" -> subscript
 
 atom: "(" expr ")"
     | NAME -> symbol
@@ -57,7 +63,15 @@ atom: "(" expr ")"
 
 func_name: NAME
 trailer: "(" [arglist] ")"
-arglist: expr ("," expr)* [","]
+arglist: arg ("," arg)* [","]
+arg: expr
+   | NAME "=" expr -> kwarg
+
+subscript_list: subscript_item ("," subscript_item)* [","]
+subscript_item: expr
+              | slice
+slice: [expr] ":" [expr] -> slice2
+     | [expr] ":" [expr] ":" [expr] -> slice3
 NAME: /(?!\d)\w+(\.\w+)*/
 STRING: /"(?:[^"\\\n\r]|\\.)*"|'(?:[^'\\\n\r]|\\.)*'/
 %import common.NUMBER

@@ -22,13 +22,13 @@ import math
 import operator
 import sys
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Literal
 
 from . import _special, extras
 from ._traversal import fold
-from .identifiers import NUMEXPR_CONSTANTS, PYTHON_FUNCTIONS
+from .identifiers import FUNCTION_ALIASES, NUMEXPR_CONSTANTS, PYTHON_FUNCTIONS
 
 if TYPE_CHECKING:  # pragma: no cover
     from .AST import AST, Matrix
@@ -44,6 +44,42 @@ _XOR_HINT = (
     "integers and booleans; use '**' for powers, or pass syntax='root', "
     "where '^' is a power."
 )
+
+# Non-underscore attributes that expose Python frame/code/globals internals
+# (matching Jinja's sandbox denylist). Any attribute starting with "_" is also
+# refused by `_getattr`.
+_UNSAFE_ATTRIBUTES = frozenset(
+    {
+        "gi_frame",
+        "gi_code",
+        "cr_frame",
+        "ag_frame",
+        "f_globals",
+        "f_locals",
+        "f_builtins",
+        "f_back",
+        "tb_frame",
+        "func_globals",
+    }
+)
+
+
+def _getattr(attr: str, obj: Any) -> Any:
+    """Read `attr` from `obj`, refusing private, unsafe, and callable attributes."""
+    if attr.startswith("_") or attr in _UNSAFE_ATTRIBUTES:
+        msg = f"Access to attribute {attr!r} is not allowed."
+        raise AttributeError(msg)
+    value = getattr(obj, attr)
+    if callable(value):
+        msg = f"Access to callable attribute {attr!r} is not allowed."
+        raise AttributeError(msg)  # noqa: TRY004
+    return value
+
+
+def _subscript(value: Any, *indices: Any) -> Any:
+    """Evaluate a Python subscript ``value[i]`` or ``value[i, j, ...]``."""
+    key = indices[0] if len(indices) == 1 else indices
+    return operator.getitem(value, key)
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,15 +98,24 @@ class _Evaluator:
     constants: Mapping[str, Any]
     index: Callable[..., Any]
     to_float: Callable[[Any], Any]
+    getattr: Callable[[str, Any], Any]
+    subscript: Callable[..., Any]
     values: Mapping[str, Any]
+    user_functions: Mapping[str, Callable[..., Any]] = field(default_factory=dict)
 
 
-def evaluate(ast: "AST", variables: Any, engine: Literal["python", "numexpr"]) -> Any:
+def evaluate(
+    ast: "AST",
+    variables: Any,
+    engine: Literal["python", "numexpr"],
+    *,
+    functions: Mapping[str, Callable[..., Any]] | None = None,
+) -> Any:
     """Evaluate `ast` with `engine`, reading its variables from `variables`."""
     if engine == "python":
-        return _evaluate_python(ast, variables)
+        return _evaluate_python(ast, variables, functions=functions)
     if engine == "numexpr":
-        return _evaluate_numexpr(ast, variables)
+        return _evaluate_numexpr(ast, variables, functions=functions)
     expected = ", ".join(repr(name) for name in ENGINES)
     msg = f"Unknown engine {engine!r}; expected one of {expected}."
     raise ValueError(msg)
@@ -126,12 +171,26 @@ def _lookup(variables: Any, name: str) -> Any:
     return _NOT_FOUND
 
 
-def _bind(ast: "AST", variables: Any) -> dict[str, Any]:
-    """Look up every variable `ast` reads, reporting all missing ones at once."""
+def _bind(
+    ast: "AST",
+    variables: Any,
+    *,
+    functions: Mapping[str, Callable[..., Any]] | None = None,
+    builtin_values: Mapping[str, Callable[..., Any]] | None = None,
+) -> dict[str, Any]:
+    """Look up every variable `ast` reads, reporting all missing ones at once.
+
+    Resolution order for bare names: `variables`, then user `functions`, then
+    built-in functions as values (in the Python engine).
+    """
     values: dict[str, Any] = {}
     missing: list[str] = []
     for name in ast.variables:
         value = _NOT_FOUND if variables is None else _lookup(variables, name)
+        if value is _NOT_FOUND and functions is not None and name in functions:
+            value = functions[name]
+        if value is _NOT_FOUND and builtin_values is not None:
+            value = builtin_values.get(name, _NOT_FOUND)
         if value is _NOT_FOUND:
             missing.append(name)
         else:
@@ -149,21 +208,25 @@ def _bind(ast: "AST", variables: Any) -> dict[str, Any]:
     return values
 
 
-def _check_constants(ast: "AST", variables: Any) -> None:
-    """Refuse a value in `variables` that a constant in `ast` would hide.
+def _resolve_constants(
+    ast: "AST",
+    variables: Any,
+    *,
+    functions: Mapping[str, Callable[..., Any]] | None = None,
+    check_shadowable: bool = True,
+) -> dict[str, Any]:
+    """Handle bare constants that share a name with `variables` or `functions`.
 
-    The expression reads a bare name such as ``tau`` as the constant, so an
-    array supplied under that name could never be used, and the result would
-    silently be computed with the constant instead. Only a constant written as
-    a bare name is a candidate: ``TMath::TwoPi()`` is also ``tau``, but could
-    never have meant a variable, and data with an unrelated ``tau`` branch is
-    common.
+    For shadowable bare constants (parsed from Python syntax), a matching key
+    in `variables` (or `functions`) shadows the constant and is returned in the
+    mapping. For non-shadowable bare constants (ROOT and NumExpr syntax, or
+    Python's ``True``/``False``), a matching key in `variables` raises
+    ``ValueError`` rather than silently ignoring the variable.
     """
-    if variables is None:
-        return
     # Imported here because the AST module imports this one.
     from .AST import Symbol  # noqa: PLC0415
 
+    shadowed: dict[str, Any] = {}
     seen: set[str] = set()
     for node in ast.walk():
         if (
@@ -173,13 +236,21 @@ def _check_constants(ast: "AST", variables: Any) -> None:
         ):
             continue
         seen.add(node.bare_name)
-        if _has_key(variables, node.bare_name):
+        if node.shadowable:
+            if not check_shadowable:
+                continue
+            if variables is not None and _has_key(variables, node.bare_name):
+                shadowed[node.bare_name] = _lookup(variables, node.bare_name)
+            elif functions is not None and node.bare_name in functions:
+                shadowed[node.bare_name] = functions[node.bare_name]
+        elif variables is not None and _has_key(variables, node.bare_name):
             msg = (
                 f"{node.bare_name!r} is read as the constant {node.name!r}, so "
                 f"the value given for it in 'variables' cannot be used. Rename "
                 f"that variable."
             )
             raise ValueError(msg)
+    return shadowed
 
 
 def _has_key(variables: Any, name: str) -> bool:
@@ -418,6 +489,40 @@ def _python_tables() -> tuple[
     return operators, functions, constants
 
 
+@functools.cache
+def _python_builtin_values() -> dict[str, Callable[..., Any]]:
+    """Built-in functions usable as first-class values (e.g. ``apply(sqrt, x)``)."""
+    np = extras.numpy()
+    _, functions, _ = _python_tables()
+    builtin_values: dict[str, Callable[..., Any]] = {
+        name: fn
+        for name, fn in functions.items()
+        if name not in ("tmath_min", "tmath_max")
+    }
+    builtin_values |= {
+        alias: functions[canonical]
+        for alias, canonical in FUNCTION_ALIASES.items()
+        if canonical in functions
+    }
+    numpy_values: dict[str, Callable[..., Any]] = {
+        numpy_name: getattr(np, numpy_name) for numpy_name in PYTHON_FUNCTIONS.values()
+    }
+    numpy_values |= {
+        "absolute": np.abs,
+        "conjugate": np.conj,
+        "logical_and": np.logical_and,
+        "logical_or": np.logical_or,
+        "logical_not": np.logical_not,
+        "negative": np.negative,
+    }
+    builtin_values |= numpy_values
+    builtin_values["neg"] = np.negative
+    for prefix in ("np.", "numpy."):
+        for name, fn in numpy_values.items():
+            builtin_values[f"{prefix}{name}"] = fn
+    return builtin_values
+
+
 def _to_float(value: Any) -> Any:
     """`value` with integers and booleans as floats, as ROOT reads them.
 
@@ -528,18 +633,28 @@ def _as_array(value: Any) -> Any:
     return np.asarray(value)
 
 
-def _evaluate_python(ast: "AST", variables: Any) -> Any:
-    operators, functions, constants = _python_tables()
+def _evaluate_python(
+    ast: "AST",
+    variables: Any,
+    *,
+    functions: Mapping[str, Callable[..., Any]] | None = None,
+) -> Any:
+    operators, builtin_functions, constants = _python_tables()
+    builtin_values = _python_builtin_values()
+    user_functions = functions or {}
 
     def evaluator(values: Mapping[str, Any]) -> _Evaluator:
         return _Evaluator(
             name="the Python engine",
             operators=operators,
-            functions=functions,
+            functions=builtin_functions,
             constants=constants,
             index=_index,
             to_float=_to_float,
+            getattr=_getattr,
+            subscript=_subscript,
             values=values,
+            user_functions=user_functions,
         )
 
     # Every node is checked before any array work starts, so an expression the
@@ -556,14 +671,20 @@ def _evaluate_python(ast: "AST", variables: Any) -> Any:
     # Imported here because the AST module imports this one.
     from .AST import Symbol  # noqa: PLC0415
 
-    values = _bind(ast, variables)
+    values = _bind(
+        ast,
+        variables,
+        functions=functions,
+        builtin_values=builtin_values,
+    )
+    shadowed = _resolve_constants(ast, variables, functions=functions)
+    values.update(shadowed)
     if not isinstance(ast, Symbol):
         np = extras.numpy()
         values = {
             name: np.asarray(value) if isinstance(value, (list, tuple)) else value
             for name, value in values.items()
         }
-    _check_constants(ast, variables)
     ready = evaluator(values)
     return fold(ast, lambda node: (node._children(), node._evaluator(ready)))
 
@@ -571,17 +692,50 @@ def _evaluate_python(ast: "AST", variables: Any) -> Any:
 # --- The NumExpr engine ---
 
 
-def _evaluate_numexpr(ast: "AST", variables: Any) -> Any:
+def _evaluate_numexpr(
+    ast: "AST",
+    variables: Any,
+    *,
+    functions: Mapping[str, Callable[..., Any]] | None = None,
+) -> Any:
     ne = extras.numexpr()
     # Imported here because the AST module imports this one.
-    from .AST import Call  # noqa: PLC0415
+    from .AST import Call, Symbol  # noqa: PLC0415
+
+    if functions:
+        shadowed_funcs = [name for name in ast.functions if name in functions]
+        if shadowed_funcs:
+            names = ", ".join(repr(name) for name in shadowed_funcs)
+            msg = (
+                f"Custom 'functions' ({names}) are not supported in the "
+                f"NumExpr engine. Use engine='python'."
+            )
+            raise ValueError(msg)
+
+    # Find shadowable bare constants (Python syntax) present in `variables`
+    # before rendering, so they get placeholder names just like variables.
+    shadowed_names: list[str] = []
+    if variables is not None:
+        seen_shadow: set[str] = set()
+        for node in ast.walk():
+            if (
+                isinstance(node, Symbol)
+                and node.is_constant
+                and node.shadowable
+                and node.bare_name is not None
+                and node.bare_name not in seen_shadow
+            ):
+                seen_shadow.add(node.bare_name)
+                if _has_key(variables, node.bare_name):
+                    shadowed_names.append(node.bare_name)
 
     # Every variable is written under a generated name rather than its own.
     # Its own would do for most, but a dotted one has to be renamed, and the
     # encoding `to_numexpr` uses could collide with another variable that
     # really is called `branch_2e_leaf`; a name like `where` would be read as
     # NumExpr's function. No NumExpr function starts with an underscore.
-    placeholders = {name: f"_{index}" for index, name in enumerate(ast.variables)}
+    all_names = [*ast.variables, *shadowed_names]
+    placeholders = {name: f"_{index}" for index, name in enumerate(all_names)}
     source = ast._to_numexpr_with_names(placeholders)
     # NumExpr computes the argument of a reduction, and the Python engine's own
     # reduction reduces it, per entry: NumExpr's reductions would reduce the
@@ -605,7 +759,9 @@ def _evaluate_numexpr(ast: "AST", variables: Any) -> Any:
         # reported as for any other expression.
         source = reduction.arguments[0]._to_numexpr_with_names(placeholders)
     values = _bind(ast, variables)
-    _check_constants(ast, variables)
+    for name in shadowed_names:
+        values[name] = _lookup(variables, name)
+    _resolve_constants(ast, variables, check_shadowable=False)
     _check_dtypes(values)
     local_dict = {placeholders[name]: value for name, value in values.items()}
     # NumExpr itself only reads arrays NumPy can make rectangular, so awkward
@@ -644,9 +800,9 @@ def _evaluate_numexpr(ast: "AST", variables: Any) -> Any:
         result = _canonical_dtypes(result)
     if reduction is None:
         return result
-    _, functions, _ = _python_tables()
+    _, functions_table, _ = _python_tables()
     with extras.numpy().errstate(divide="ignore", invalid="ignore"):
-        return _as_array(functions[reduction.function](result))
+        return _as_array(functions_table[reduction.function](result))
 
 
 def _canonical_dtypes(array: Any) -> Any:
