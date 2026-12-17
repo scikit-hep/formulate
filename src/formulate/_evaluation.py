@@ -70,18 +70,22 @@ _UNSAFE_ATTRIBUTES = frozenset(
 def _normalize_user_functions(
     functions: Mapping[str, Callable[..., Any]] | None,
 ) -> dict[str, Callable[..., Any]]:
-    """Map user function names and any built-in aliases to canonical names.
+    """Map user function names and any built-in spellings to canonical names.
 
-    An explicit canonical key in `functions` takes precedence over an alias
-    (for example ``{"atan2": f, "arctan2": g}`` keeps ``g`` for ``arctan2``).
+    A key can be any spelling Python syntax reads as a built-in, such as the
+    alias ``atan2`` or ``minimum``, which is ``TMath::Min``. An explicit
+    canonical key in `functions` takes precedence over another spelling (for
+    example ``{"atan2": f, "arctan2": g}`` keeps ``g`` for ``arctan2``).
     """
     if not functions:
         return {}
+    # Imported here because toast imports the AST module, which imports this.
+    from .toast import _PYTHON_BARE_FUNC_NAMES  # noqa: PLC0415
+
     resolved = dict(functions)
     for name, fn in functions.items():
-        if (
-            canonical := FUNCTION_ALIASES.get(name)
-        ) is not None and canonical not in resolved:
+        canonical = _PYTHON_BARE_FUNC_NAMES.get(name, FUNCTION_ALIASES.get(name))
+        if canonical is not None and canonical not in resolved:
             resolved[canonical] = fn
     return resolved
 
@@ -513,36 +517,41 @@ def _python_tables() -> tuple[
 
 @functools.cache
 def _python_builtin_values() -> dict[str, Callable[..., Any]]:
-    """Built-in functions usable as first-class values (e.g. ``apply(sqrt, x)``)."""
-    np = extras.numpy()
-    _, functions, _ = _python_tables()
-    builtin_values: dict[str, Callable[..., Any]] = {
-        name: fn
-        for name, fn in functions.items()
-        if name not in ("tmath_min", "tmath_max")
+    """Built-in functions usable as first-class values (e.g. ``apply(sqrt, x)``).
+
+    Each spelling is the very function that name runs when it is called, so
+    ``apply(sum, x)`` reduces every entry as ``sum(x)`` does, rather than
+    being NumPy's ``np.sum`` of the whole array.
+    """
+    # Imported here because toast imports the AST module, which imports this.
+    from .toast import (  # noqa: PLC0415
+        _NUMPY_FUNC_NAMES,
+        _NUMPY_UNARY_OP_FUNCS,
+        _PYTHON_BARE_FUNC_NAMES,
+        _PYTHON_BINARY_OP_FUNCS,
+        _PYTHON_UNARY_OP_FUNCS,
+    )
+
+    operators, functions, _ = _python_tables()
+
+    def values(
+        names: Mapping[str, str], unary_ops: Mapping[str, str]
+    ) -> dict[str, Callable[..., Any]]:
+        return {
+            **{name: functions[canonical] for name, canonical in names.items()},
+            **{name: operators[op] for name, op in unary_ops.items()},
+            **{name: operators[op] for name, op in _PYTHON_BINARY_OP_FUNCS.items()},
+        }
+
+    numpy_values = values(_NUMPY_FUNC_NAMES, _NUMPY_UNARY_OP_FUNCS)
+    return {
+        **values(_PYTHON_BARE_FUNC_NAMES, _PYTHON_UNARY_OP_FUNCS),
+        **{
+            f"{prefix}{name}": fn
+            for prefix in ("np.", "numpy.")
+            for name, fn in numpy_values.items()
+        },
     }
-    builtin_values |= {
-        alias: functions[canonical]
-        for alias, canonical in FUNCTION_ALIASES.items()
-        if canonical in functions
-    }
-    numpy_values: dict[str, Callable[..., Any]] = {
-        numpy_name: getattr(np, numpy_name) for numpy_name in PYTHON_FUNCTIONS.values()
-    }
-    numpy_values |= {
-        "absolute": np.abs,
-        "conjugate": np.conj,
-        "logical_and": np.logical_and,
-        "logical_or": np.logical_or,
-        "logical_not": np.logical_not,
-        "negative": np.negative,
-    }
-    builtin_values |= numpy_values
-    builtin_values["neg"] = np.negative
-    for prefix in ("np.", "numpy."):
-        for name, fn in numpy_values.items():
-            builtin_values[f"{prefix}{name}"] = fn
-    return builtin_values
 
 
 def _to_float(value: Any) -> Any:
@@ -655,6 +664,27 @@ def _as_array(value: Any) -> Any:
     return np.asarray(value)
 
 
+def _passed_to_user_functions(
+    ast: "AST", user_functions: Mapping[str, Callable[..., Any]]
+) -> set[str]:
+    """Names passed bare to a user function, as in ``apply(sqrt, x)``.
+
+    Only a user function can do anything with a function, so these are the
+    only names a built-in function stands in for when no value is given:
+    anywhere else, a missing ``sqrt`` is a missing variable.
+    """
+    # Imported here because the AST module imports this one.
+    from .AST import Call, Symbol  # noqa: PLC0415
+
+    return {
+        argument.name
+        for node in ast.walk()
+        if isinstance(node, Call) and node._user_function(user_functions) is not None
+        for argument in node._children()
+        if isinstance(argument, Symbol) and not argument.is_constant
+    }
+
+
 def _evaluate_python(
     ast: "AST",
     variables: Any,
@@ -697,7 +727,11 @@ def _evaluate_python(
         ast,
         variables,
         functions=functions,
-        builtin_values=builtin_values,
+        builtin_values={
+            name: fn
+            for name in _passed_to_user_functions(ast, user_functions)
+            if (fn := builtin_values.get(name)) is not None
+        },
     )
     shadowed = _resolve_constants(ast, variables, functions=functions)
     values.update(shadowed)
@@ -725,7 +759,12 @@ def _evaluate_numexpr(
     from .AST import Call, Symbol  # noqa: PLC0415
 
     if user_functions := _normalize_user_functions(functions):
-        shadowed_funcs = [name for name in ast.functions if name in user_functions]
+        shadowed_funcs = dict.fromkeys(
+            node.function
+            for node in ast.walk()
+            if isinstance(node, Call)
+            and node._user_function(user_functions) is not None
+        )
         if shadowed_funcs:
             names = ", ".join(repr(name) for name in shadowed_funcs)
             msg = (

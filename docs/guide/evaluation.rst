@@ -265,6 +265,17 @@ constants such as ``np.pi`` always refer to the constant:
 
    formulate.evaluate("np.pi + pi", {"pi": np.array([1.0, 2.0])})
 
+The constant is still a constant when parsing, though, so it is not in the
+expression's :attr:`~formulate.AST.AST.variables`. Code that loads only the
+names listed there, rather than passing all of its data, never sees the
+conflict and uses the constant. Pass the names the data has as ``variables=``
+when parsing, and a ``pi`` among them is listed as a variable:
+
+.. jupyter-execute::
+
+   print(formulate.from_python("pi * r").variables)
+   print(formulate.from_python("pi * r", variables=["pi", "r"]).variables)
+
 User functions, attribute access, and indexing
 ----------------------------------------------
 
@@ -275,10 +286,15 @@ user-defined callables:
 * **Call targets** resolve in ``functions=`` first (shadowing built-ins and
   skipping built-in arity checks, so arbitrary positional and keyword arguments
   are accepted), then in formulate's built-ins, otherwise raising
-  :class:`~formulate.UnknownNameError`.
-* **Bare names** resolve in ``variables``, then ``functions=``, then built-in
-  functions as first-class values (so higher-order calls such as
-  ``apply(sqrt, x)`` work), then constants.
+  :class:`~formulate.UnknownNameError`. A key can be any spelling Python syntax
+  reads as a built-in, such as ``atan2`` or ``minimum``. A call written with an
+  ``np.`` or ``numpy.`` prefix always means NumPy's function: ``functions=``
+  can replace ``sqrt(x)`` but not ``np.sqrt(x)``.
+* **Bare names** resolve in ``variables``, then ``functions=``, then constants.
+  A name passed directly to a user function, as in ``apply(sqrt, x)``, can
+  also be a built-in function, which is the one the name runs when called:
+  ``apply(sum, x)`` sums every entry, as ``sum(x)`` does. Anywhere else, such
+  a name with no value is a missing variable.
 * **Keyword arguments** work on both user functions and built-ins (for example
   ``round(px / 3, decimals=1)``).
 * **Attribute access** on computed or parenthesized expressions (such as

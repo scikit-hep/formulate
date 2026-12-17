@@ -39,11 +39,11 @@ def test_double_star_is_exponentiation_in_both():
 @pytest.mark.parametrize(
     ("expr", "root", "python"),
     [
-        ("arr[0]", "arr[0]", "arr[0]"),
-        ("arr[i]", "arr[i]", "arr[i]"),
-        ("arr[i][j]", "arr[i][j]", "arr[i, j]"),
-        ("tree.branch[0]", "tree.branch[0]", "tree.branch[0]"),
-        ("arr[i+1]", "arr[(i + 1)]", "arr[(i + 1)]"),
+        ("arr[0]", "arr[0]", "arr[:, 0]"),
+        ("arr[i]", "arr[i]", "arr[:, i]"),
+        ("arr[i][j]", "arr[i][j]", "arr[:, i, j]"),
+        ("tree.branch[0]", "tree.branch[0]", "tree.branch[:, 0]"),
+        ("arr[i+1]", "arr[(i + 1)]", "arr[:, (i + 1)]"),
     ],
 )
 def test_array_indexing(expr, root, python):

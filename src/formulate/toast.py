@@ -381,13 +381,14 @@ def _expand_python_func(
         return pos_nodes, functools.partial(AST.BinaryOperator, binary_op)
 
     canonical = func_table.get(bare)
-    if canonical is None:
+    user_defined = canonical is None
+    if user_defined:
         if is_numpy_prefixed:
             msg = f'Unknown function or constant "{raw_name}"'
             raise UnknownNameError(msg, name=raw_name)
+        # Written as is, and marked, since it may happen to be one of
+        # formulate's internal names, such as `length`.
         canonical = raw_name
-    if not kw_names:
-        return pos_nodes, lambda *args: AST.Call(canonical, args)
     n_pos = len(pos_nodes)
 
     def build(*vals: AST.AST) -> AST.Call:
@@ -395,6 +396,8 @@ def _expand_python_func(
             canonical,
             vals[:n_pos],
             tuple(zip(kw_names, vals[n_pos:], strict=True)),
+            user_defined=user_defined,
+            numpy_qualified=is_numpy_prefixed,
         )
 
     return (*pos_nodes, *kw_nodes), build

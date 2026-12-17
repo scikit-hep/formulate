@@ -230,8 +230,9 @@ Indexing and slicing
 --------------------
 
 ROOT indexes with one bracket pair per dimension and Python with a single
-comma-separated pair; formulate translates ROOT's per-entry indexing between
-the two spellings:
+comma-separated pair. ROOT's indices select within every entry, so
+``to_python()`` keeps the entry axis whole with a leading ``:``, which NumPy and
+awkward read the same way:
 
 .. jupyter-execute::
 
@@ -285,11 +286,13 @@ recognized as constants — not lowercase ``true``/``false`` or ROOT/NumExpr
 aliases such as ``e_num`` or ``twopi`` (pass ``recognize_constants=False`` to
 leave only ``True`` and ``False`` as constants).
 As in NumPy, ``min``, ``max`` and ``sum`` reduce a single array (each entry,
-like ROOT's ``Min$``, ``Max$`` and ``Sum$``), so evaluating built-in
-two-argument ``max(a, b)`` raises ``ValueError`` with a hint pointing to
-``np.maximum(a, b)`` / ``np.minimum(a, b)`` (which convert to
+like ROOT's ``Min$``, ``Max$`` and ``Sum$``), so converting or evaluating
+built-in two-argument ``max(a, b)`` raises ``ValueError`` with a hint pointing
+to ``np.maximum(a, b)`` / ``np.minimum(a, b)`` (which convert to
 ``TMath::Max``/``TMath::Min``), unless ``min``/``max`` is shadowed via
-``functions=``.
+``functions=`` when evaluating. A call to a name that is not a Python-syntax
+built-in is a user function even if it matches one of formulate's internal
+names, so ``length(x)`` is not ROOT's ``Length$``.
 
 A dash below means the language has no faithful equivalent, and converting such
 an expression to it raises ``ValueError`` rather than approximating.

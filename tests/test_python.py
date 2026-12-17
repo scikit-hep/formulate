@@ -43,8 +43,8 @@ ROOT_TO_PYTHON = [
     ("a^b^c^d", "(a ** (b ** (c ** d)))"),
     ("a**b**c**d", "(a ** (b ** (c ** d)))"),
     # Chained indices become a single NumPy tuple index
-    ("a[45][1]", "a[45, 1]"),
-    ("mat1[a**23][mat2[45 - -34]]", "mat1[(a ** 23), mat2[(45 - (-34))]]"),
+    ("a[45][1]", "a[:, 45, 1]"),
+    ("mat1[a**23][mat2[45 - -34]]", "mat1[:, (a ** 23), mat2[:, (45 - (-34))]]"),
     # Functions get the np. prefix
     ("TMath::sqrt(4)", "np.sqrt(4)"),
     ("pow(a, 2)", "np.power(a, 2)"),
@@ -507,8 +507,101 @@ def test_from_python_string_arguments_may_be_parenthesized():
 def test_from_python_min_max_take_one_argument(source, pairwise):
     parsed = formulate.from_python(source)
     data = {"a": np.array([1, 2]), "b": np.array([3, 1]), "c": np.array([2, 2])}
-    with pytest.raises(ValueError, match=rf"takes 1 argument.*{pairwise}\(a, b\)"):
+    match = rf"takes 1 argument.*{pairwise}\(a, b\)"
+    with pytest.raises(ValueError, match=match):
         parsed.evaluate(data)
+    # Converting would change what it computes in every backend
+    for backend in ("to_python", "to_root", "to_numexpr"):
+        with pytest.raises(ValueError, match=match):
+            getattr(parsed, backend)()
+
+
+def test_from_python_min_max_still_convert_with_one_argument():
+    parsed = formulate.from_python("max(a) + min(b)")
+    assert parsed.to_root() == "(Max$(a) + Min$(b))"
+    assert parsed.to_python() == "(np.max(a) + np.min(b))"
+
+
+def test_unknown_names_matching_internal_function_names_are_user_functions():
+    x = np.array([1.0, 2.0])
+    for source in ("length(x)", "tmath_min(x, x)"):
+        parsed = formulate.from_python(source)
+        assert parsed.to_python() == source
+        name = source.split("(")[0]
+        with pytest.raises(ValueError, match=f'"{name}" is not supported in ROOT'):
+            parsed.to_root()
+        with pytest.raises(ValueError, match=f'"{name}" is not supported in NumExpr'):
+            parsed.to_numexpr()
+        with pytest.raises(formulate.UnknownNameError, match="Unknown function"):
+            parsed.evaluate({"x": x})
+    np.testing.assert_array_equal(
+        formulate.evaluate(
+            "length(x)", {"x": x}, functions={"length": lambda a: a * 7}
+        ),
+        x * 7,
+    )
+    # The ROOT spelling still means formulate's built-in
+    assert formulate.from_root("Length$(x)").to_root() == "Length$(x)"
+
+
+def test_user_functions_match_any_python_spelling_of_a_builtin():
+    x = np.array([1.0, 5.0])
+    y = np.array([3.0, 2.0])
+    add = {"minimum": lambda a, b: a + b}
+    np.testing.assert_array_equal(
+        formulate.evaluate("minimum(x, y)", {"x": x, "y": y}, functions=add), x + y
+    )
+    triple = {"minimum": lambda a: a * 3}
+    np.testing.assert_array_equal(
+        formulate.evaluate("minimum(x)", {"x": x}, functions=triple), x * 3
+    )
+
+
+def test_numpy_qualified_calls_are_never_user_functions():
+    x = np.array([4.0, 9.0])
+    funcs = {"sqrt": lambda a: a * 10}
+    np.testing.assert_array_equal(
+        formulate.evaluate("np.sqrt(x)", {"x": x}, functions=funcs), np.sqrt(x)
+    )
+    np.testing.assert_array_equal(
+        formulate.evaluate("numpy.sqrt(x)", {"x": x}, functions=funcs), np.sqrt(x)
+    )
+    np.testing.assert_array_equal(
+        formulate.evaluate("sqrt(x)", {"x": x}, functions=funcs), x * 10
+    )
+    # Nor does NumExpr refuse them as user functions
+    np.testing.assert_allclose(
+        formulate.evaluate("np.sqrt(x)", {"x": x}, engine="numexpr", functions=funcs),
+        np.sqrt(x),
+    )
+
+
+@pytest.mark.parametrize("expression", ["x + sum", "sqrt", "sin(sqrt)"])
+def test_builtin_functions_are_values_only_as_user_function_arguments(expression):
+    with pytest.raises(NameError, match="Values were not given for: s"):
+        formulate.evaluate(expression, {"x": np.array([1.0])})
+
+
+@pytest.mark.parametrize(
+    ("name", "per_entry"),
+    [
+        ("sum", [3, 3]),
+        ("np.sum", [3, 3]),
+        ("max", [2, 3]),
+        ("np.max", [2, 3]),
+        ("min", [1, 3]),
+        ("prod", [2, 3]),
+    ],
+)
+def test_builtin_values_are_the_function_the_name_calls(name, per_entry):
+    ak = pytest.importorskip("awkward")
+    x = ak.Array([[1, 2], [3]])
+    funcs = {"apply": lambda fn, a: fn(a)}
+    assert (
+        formulate.evaluate(f"apply({name}, x)", {"x": x}, functions=funcs).to_list()
+        == per_entry
+    )
+    assert formulate.evaluate(f"{name}(x)", {"x": x}).to_list() == per_entry
 
 
 def test_from_python_min_max_can_be_shadowed_by_user_functions():
@@ -1007,3 +1100,14 @@ def test_numexpr_engine_with_user_functions():
         ),
         x + 1,
     )
+
+
+def test_root_indexing_keeps_its_meaning_through_python():
+    ak = pytest.importorskip("awkward")
+    data = {"x": ak.Array([[1, 2], [3, 4]]), "y": np.array([1, 1])}
+    root = formulate.from_root("x[1] + y")
+    python = root.to_python()
+    assert python == "(x[:, 1] + y)"
+    expected = root.evaluate(data).to_list()
+    assert expected == [3, 5]
+    assert formulate.evaluate(python, data).to_list() == expected

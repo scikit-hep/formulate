@@ -88,8 +88,9 @@ In Python syntax (:func:`~formulate.from_python`), ``x[0]`` is a
 :class:`~formulate.AST.Subscript` that evaluates directly via Python indexing
 (``operator.getitem``), selecting the first entry of ``x``. In ROOT syntax
 (:func:`~formulate.from_root`), ``x[0]`` is a :class:`~formulate.AST.Matrix`
-that selects element ``0`` *within every entry* (``x[:, 0]``). Keep the two
-syntaxes apart when evaluating indexed expressions.
+that selects element ``0`` *within every entry*, which is why ``to_python()``
+writes it as ``x[:, 0]``. Keep the two syntaxes apart when evaluating indexed
+expressions.
 
 .. _issues-scalar-reductions:
 

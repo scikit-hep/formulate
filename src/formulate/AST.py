@@ -70,9 +70,9 @@ class _Backend:
     # function name. Take precedence over operator_symbols.
     unary_functions: dict[str, str] = field(default_factory=dict)
     binary_functions: dict[str, str] = field(default_factory=dict)
-    index_format: str | None = (
-        "python"  # None = forbidden, "root" = [x][y], "python" = [x,y]
-    )
+    # None = forbidden, "root" = x[i][j], "python" = x[:, i, j]: ROOT's
+    # indices select within every entry, so Python keeps the entry axis whole.
+    index_format: str | None = "python"
     # Whether a name this backend cannot spell is hex-encoded rather than
     # emitted as written. See `_encode_name`.
     encode_invalid_names: bool = False
@@ -683,7 +683,10 @@ class Matrix(AST):
 
     ROOT writes one bracket pair per index and Python writes a single
     comma-separated one, so the same node renders as ``arr[1][2]`` for ROOT and
-    ``arr[1, 2]`` for Python. NumExpr has no indexing at all and rejects it.
+    ``arr[:, 1, 2]`` for Python: ROOT's indices select within every entry, so
+    the Python spelling keeps the entry axis whole with a leading ``:``. (Read
+    back with :func:`~formulate.from_python`, that is a
+    :class:`Subscript`.) NumExpr has no indexing at all and rejects it.
     """
 
     var: AST
@@ -705,7 +708,7 @@ class Matrix(AST):
         def build(var_str: str, *indices: str) -> str:
             if root_style:
                 return var_str + "".join(f"[{elem}]" for elem in indices)
-            return var_str + "[" + ", ".join(indices) + "]"
+            return var_str + "[:, " + ", ".join(indices) + "]"
 
         return build
 
@@ -856,11 +859,35 @@ class Call(AST):
     :data:`formulate.identifiers.FUNCTIONS` (or a user-defined function name
     in Python syntax), which is what makes ``TMath::ATan2``, ``atan2`` and
     ``arctan2`` the same node.
+
+    ``user_defined`` marks a Python-syntax call to a name formulate does not
+    know as a built-in, which only ``functions=`` can supply when evaluating.
+    It is what keeps a user's ``length(x)`` from becoming ROOT's ``Length$``
+    just because ``length`` is also one of formulate's internal names. A
+    function name outside ``FUNCTIONS`` is user-defined either way.
+
+    ``numpy_qualified`` marks a Python-syntax call written with an ``np.`` or
+    ``numpy.`` prefix, which always means NumPy's function: ``functions=``
+    can replace ``sqrt(x)``, but not ``np.sqrt(x)``.
     """
 
     function: str
     arguments: tuple[AST, ...]
     keywords: tuple[tuple[str, AST], ...] = ()
+    user_defined: bool = field(default=False, repr=False, kw_only=True)
+    numpy_qualified: bool = field(default=False, repr=False, kw_only=True)
+
+    @property
+    def _is_user_defined(self) -> bool:
+        return self.user_defined or self.function not in FUNCTIONS
+
+    def _user_function(
+        self, user_functions: Mapping[str, Callable[..., Any]]
+    ) -> Callable[..., Any] | None:
+        """The function from ``functions=`` this call runs, or None for a built-in."""
+        if self.numpy_qualified:
+            return None
+        return user_functions.get(self.function)
 
     def _children(self) -> Sequence[AST]:
         if not self.keywords:
@@ -903,12 +930,24 @@ class Call(AST):
                 f"{len(self.arguments)}."
             )
             raise ValueError(msg)
-        function_str = backend.functions.get(self.function)
+        if not self._is_user_defined and self.function in ("min", "max"):
+            # Python's two-argument max(a, b) is a different function from
+            # the per-entry reduction, and converting it would change what it
+            # computes in every backend; only evaluation can tell whether
+            # `functions=` replaces it.
+            self._check_arity()
+        function_str = (
+            None if self._is_user_defined else backend.functions.get(self.function)
+        )
         if function_str is None:
-            if backend.user_functions and self.function not in FUNCTIONS:
+            if backend.user_functions and self._is_user_defined:
                 name = self.function
             else:
-                display = FUNCTION_DISPLAY_NAMES.get(self.function, self.function)
+                display = (
+                    self.function
+                    if self._is_user_defined
+                    else FUNCTION_DISPLAY_NAMES.get(self.function, self.function)
+                )
                 msg = f'Function "{display}" is not supported in {backend.name}.'
                 raise ValueError(msg)
         else:
@@ -953,14 +992,16 @@ class Call(AST):
             raise ValueError(msg)
 
     def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:
-        is_user = self.function in evaluator.user_functions
-        function = (
-            evaluator.user_functions[self.function]
-            if is_user
-            else evaluator.functions.get(self.function)
-        )
+        user_function = self._user_function(evaluator.user_functions)
+        is_user = user_function is not None
+        if is_user:
+            function = user_function
+        elif self._is_user_defined:
+            function = None
+        else:
+            function = evaluator.functions.get(self.function)
         if function is None:
-            if self.function in FUNCTIONS:
+            if not self._is_user_defined:
                 display = FUNCTION_DISPLAY_NAMES.get(self.function, self.function)
                 msg = f'Function "{display}" is not supported in {evaluator.name}.'
                 raise ValueError(msg)
