@@ -191,7 +191,13 @@ def test_constant_function_aliases_point_at_a_real_constant(target):
 def test_arity_table_only_uses_canonical_names():
     """Whether it covers what the engines run is checked in test_evaluate.py."""
     assert set(ARITIES) <= FUNCTIONS
-    assert all(isinstance(count, int) and count > 0 for count in ARITIES.values())
+    for count in ARITIES.values():
+        if isinstance(count, tuple):
+            assert count
+            assert all(isinstance(n, int) and n > 0 for n in count)
+        else:
+            assert isinstance(count, int)
+            assert count > 0
 
 
 def test_function_and_constant_names_do_not_collide():

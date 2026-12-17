@@ -26,7 +26,7 @@ from hypothesis.extra import numpy as hnp
 import formulate
 from formulate import _evaluation, extras
 from formulate._evaluation import _awkward_dtype
-from formulate.AST import Call, Symbol
+from formulate.AST import Call, Literal, Symbol
 from formulate.identifiers import (
     ARITIES,
     BINARY_OPERATORS,
@@ -1210,8 +1210,10 @@ def test_variables_are_required_when_the_expression_has_any():
 
 
 def test_unsupported_function_names_the_engine():
-    with pytest.raises(ValueError, match='"erf" is not supported in the Python engine'):
-        python_engine("TMath::Erf(x)", syntax="root")
+    with pytest.raises(
+        ValueError, match='"besseli0" is not supported in the Python engine'
+    ):
+        python_engine("TMath::BesselI0(x)", syntax="root")
 
 
 def test_unsupported_construct_is_found_before_any_computation(monkeypatch):
@@ -1220,13 +1222,13 @@ def test_unsupported_construct_is_found_before_any_computation(monkeypatch):
     operators, _, _ = _evaluation._python_tables()
     monkeypatch.setitem(operators, "add", lambda *args: calls.append(args))
     with pytest.raises(ValueError, match="not supported"):
-        python_engine("(x + y) * TMath::Erf(x)", syntax="root")
+        python_engine("(x + y) * TMath::BesselI0(x)", syntax="root")
     assert calls == []
 
 
 def test_unsupported_construct_is_reported_before_missing_variables():
     with pytest.raises(ValueError, match="not supported"):
-        formulate.evaluate("TMath::Erf(x)", syntax="root")
+        formulate.evaluate("TMath::BesselI0(x)", syntax="root")
     with pytest.raises(ValueError, match="not supported"):
         formulate.evaluate("TMath::Min(x, y)", syntax="root", engine="numexpr")
 
@@ -1418,7 +1420,9 @@ def test_arity_table_covers_every_function_an_engine_runs():
 
 def call(function, count):
     """`function` applied to `count` arguments; NumExpr's `where` wants a
-    boolean condition first."""
+    boolean condition first, and `round`'s second argument is a scalar int."""
+    if function == "round" and count == 2:
+        return Call(function, (Symbol("x"), Literal(1)))
     first = "c" if function == "where" else "x"
     names = [first, *["x"] * (count - 1)] if count else []
     return Call(function, tuple(Symbol(name) for name in names))
@@ -1430,16 +1434,23 @@ UNIT_DOMAIN = {"arccos", "arcsin", "arctanh"}
 
 @pytest.mark.parametrize("function", sorted(python_engine_functions()))
 def test_arity_table_matches_the_python_engine(function):
-    """Every function runs with the count the table gives, and no other."""
+    """Every function runs with the count(s) the table gives, and no other."""
     expected = ARITIES[function]
+    allowed = expected if isinstance(expected, tuple) else (expected,)
     data = (
         {"x": np.array([0.25, 0.5]), "c": np.array([True, False])}
         if function in UNIT_DOMAIN
         else ARITY_DATA
     )
-    call(function, expected).evaluate(data)
-    for count in (expected - 1, expected + 1):
-        with pytest.raises(ValueError, match=rf"takes {expected} argument"):
+    for count in allowed:
+        call(function, count).evaluate(data)
+    pattern = (
+        rf"takes {' or '.join(str(n) for n in allowed)} arguments"
+        if isinstance(expected, tuple)
+        else rf"takes {expected} argument"
+    )
+    for count in (min(allowed) - 1, max(allowed) + 1):
+        with pytest.raises(ValueError, match=pattern):
             call(function, count).evaluate(data)
 
 
@@ -1448,6 +1459,12 @@ def test_arity_table_matches_the_python_engine(function):
 )
 def test_arity_table_matches_the_numexpr_engine(function):
     expected = ARITIES[function]
+    if function == "round":
+        call(function, 1).evaluate(ARITY_DATA, engine="numexpr")
+        for count in (0, 2):
+            with pytest.raises(ValueError, match="takes 1 argument"):
+                call(function, count).evaluate(ARITY_DATA, engine="numexpr")
+        return
     call(function, expected).evaluate(ARITY_DATA, engine="numexpr")
     with pytest.raises(ValueError, match=rf"takes {expected} argument"):
         call(function, expected + 1).evaluate(ARITY_DATA, engine="numexpr")
@@ -2060,4 +2077,286 @@ def test_numexpr_engine_reads_variables_named_like_numexpr_functions():
     data = {"where": X, "sum": Y}
     np.testing.assert_array_equal(
         formulate.evaluate("where + sum", data, engine="numexpr"), X + Y
+    )
+
+
+# --- Built-in plain NumPy functions ---
+
+
+def test_builtin_numpy_functions_evaluate():
+    x = np.array([-3.7, -0.5, 0.0, 1.5, 8.0])
+    y = np.array([1.0, -2.0, 3.0, -4.0, 2.0])
+    special = np.array([-np.inf, -1.5, 0.0, np.nan, np.inf])
+
+    cases = [
+        ("absolute(x)", np.absolute(x)),
+        ("cbrt(x)", np.cbrt(x)),
+        ("copysign(x, y)", np.copysign(x, y)),
+        ("exp2(x)", np.exp2(x)),
+        ("fabs(x)", np.fabs(x)),
+        ("fmax(x, y)", np.fmax(x, y)),
+        ("fmin(x, y)", np.fmin(x, y)),
+        ("hypot(x, y)", np.hypot(x, y)),
+        ("neg(x)", np.negative(x)),
+        ("nextafter(x, y)", np.nextafter(x, y)),
+        ("rint(x)", np.rint(x)),
+        ("round(x)", np.round(x)),
+        ("round(x, 1)", np.round(x, 1)),
+        ("signbit(x)", np.signbit(x)),
+        ("trunc(x)", np.trunc(x)),
+        ("logical_and(x > 0, y > 0)", np.logical_and(x > 0, y > 0)),
+        ("logical_or(x > 0, y > 0)", np.logical_or(x > 0, y > 0)),
+    ]
+    for expr, expected in cases:
+        np.testing.assert_array_equal(
+            formulate.evaluate(expr, {"x": x, "y": y}), expected
+        )
+
+    for expr, expected in [
+        ("isfinite(s)", np.isfinite(special)),
+        ("isinf(s)", np.isinf(special)),
+        ("isnan(s)", np.isnan(special)),
+    ]:
+        np.testing.assert_array_equal(
+            formulate.evaluate(expr, {"s": special}), expected
+        )
+
+    z = np.array([1.0 + 2.0j, -3.0 - 4.0j])
+    np.testing.assert_array_equal(
+        formulate.evaluate("conjugate(z)", {"z": z}), np.conjugate(z)
+    )
+
+
+def test_builtin_functions_agree_with_numexpr_engine():
+    x = np.array([-3.7, -0.5, 0.0, 1.5, 8.0])
+    y = np.array([1.0, -2.0, 3.0, -4.0, 2.0])
+    special = np.array([-np.inf, -1.5, 0.0, np.nan, np.inf])
+    for expr in (
+        "copysign(x, y)",
+        "hypot(x, y)",
+        "nextafter(x, y)",
+        "round(x)",
+        "signbit(x)",
+        "trunc(x)",
+    ):
+        np.testing.assert_allclose(
+            formulate.evaluate(expr, {"x": x, "y": y}, engine="python"),
+            formulate.evaluate(expr, {"x": x, "y": y}, engine="numexpr"),
+            rtol=1e-12,
+        )
+    for expr in ("isfinite(s)", "isinf(s)", "isnan(s)"):
+        np.testing.assert_array_equal(
+            formulate.evaluate(expr, {"s": special}, engine="python"),
+            formulate.evaluate(expr, {"s": special}, engine="numexpr"),
+        )
+
+
+# --- Pure-NumPy special functions ---
+
+
+def test_special_erf_and_erfc_accuracy():
+    xs = np.concatenate(
+        [
+            np.linspace(-10.0, 10.0, 401),
+            np.linspace(-0.5, 0.5, 101),
+            np.array(
+                [
+                    -30.0,
+                    -26.5,
+                    -4.0,
+                    -0.46875,
+                    -1e-10,
+                    -0.0,
+                    0.0,
+                    1e-10,
+                    0.46875,
+                    4.0,
+                    10.0,
+                    20.0,
+                    26.5,
+                    27.0,
+                    100.0,
+                ]
+            ),
+        ]
+    )
+    erf_ref = np.array([math.erf(v) for v in xs])
+    erfc_ref = np.array([math.erfc(v) for v in xs])
+    np.testing.assert_allclose(
+        formulate.evaluate("erf(x)", {"x": xs}), erf_ref, rtol=1e-14, atol=1e-15
+    )
+    np.testing.assert_allclose(
+        formulate.evaluate("erfc(x)", {"x": xs}), erfc_ref, rtol=1e-14, atol=1e-300
+    )
+
+    # Boundary values: -inf, +inf, nan
+    bounds = np.array([-np.inf, np.inf, np.nan])
+    np.testing.assert_equal(
+        formulate.evaluate("erf(x)", {"x": bounds}), np.array([-1.0, 1.0, np.nan])
+    )
+    np.testing.assert_equal(
+        formulate.evaluate("erfc(x)", {"x": bounds}), np.array([2.0, 0.0, np.nan])
+    )
+
+
+def test_special_gamma_and_lgamma_accuracy():
+    xs = np.concatenate(
+        [
+            np.linspace(0.05, 20.0, 200),
+            np.linspace(20.0, 170.0, 50),
+            np.array([1e-8, 0.5, 1.0, 1.5, 2.0, 3.0, 10.0, 171.0]),
+            np.array([-10.5, -5.25, -2.5, -1.5, -0.5, -0.1, -1e-6, -50.3]),
+        ]
+    )
+    gamma_ref = np.array([math.gamma(v) for v in xs])
+    lgamma_ref = np.array([math.lgamma(v) for v in xs])
+
+    for name in ("gamma", "tgamma"):
+        np.testing.assert_allclose(
+            formulate.evaluate(f"{name}(x)", {"x": xs}),
+            gamma_ref,
+            rtol=1e-12,
+            atol=1e-15,
+        )
+    for name in ("lgamma", "lngamma"):
+        np.testing.assert_allclose(
+            formulate.evaluate(f"{name}(x)", {"x": xs}),
+            lgamma_ref,
+            rtol=1e-13,
+            atol=1e-14,
+        )
+
+    # Poles, infinities, NaN, and overflow
+    special = np.array(
+        [-np.inf, -2.0, -1.0, -0.0, 0.0, 1.0, 2.0, 200.0, np.inf, np.nan]
+    )
+    g = formulate.evaluate("gamma(x)", {"x": special})
+    np.testing.assert_equal(
+        g,
+        np.array(
+            [np.nan, np.nan, np.nan, -np.inf, np.inf, 1.0, 1.0, np.inf, np.inf, np.nan]
+        ),
+    )
+    lg = formulate.evaluate("lgamma(x)", {"x": special})
+    np.testing.assert_equal(
+        lg[:7], np.array([np.inf, np.inf, np.inf, np.inf, np.inf, 0.0, 0.0])
+    )
+    assert math.isfinite(lg[7])
+    assert math.isinf(lg[8])
+    assert lg[8] > 0
+    assert math.isnan(lg[9])
+
+
+def test_special_factorial_accuracy():
+    ns = np.arange(0, 171)
+    ref = np.array([float(math.factorial(int(n))) for n in ns])
+    np.testing.assert_allclose(
+        formulate.evaluate("factorial(n)", {"n": ns}), ref, rtol=1e-12
+    )
+    # Fractional, negative, overflow, inf, nan
+    vals = np.array([-2.0, -0.5, 0.0, 0.5, 5.0, 171.0, np.inf, np.nan])
+    got = formulate.evaluate("factorial(x)", {"x": vals})
+    assert math.isnan(got[0])
+    assert math.isnan(got[1])
+    assert got[2] == pytest.approx(1.0)
+    assert got[3] == pytest.approx(math.gamma(1.5))
+    assert got[4] == pytest.approx(120.0)
+    assert math.isinf(got[5])
+    assert got[5] > 0
+    assert math.isinf(got[6])
+    assert got[6] > 0
+    assert math.isnan(got[7])
+
+
+@pytest.mark.parametrize(
+    ("expr", "ref_fn"),
+    [
+        ("erf(x)", math.erf),
+        ("erfc(x)", math.erfc),
+        ("factorial(x)", lambda v: math.gamma(v + 1.0)),
+        ("gamma(x)", math.gamma),
+        ("lgamma(x)", math.lgamma),
+    ],
+)
+def test_special_functions_preserve_containers_and_dtypes(expr, ref_fn):
+    # Python scalar
+    scalar = formulate.evaluate(expr, {"x": 1.5})
+    assert np.ndim(scalar) == 0
+    assert scalar == pytest.approx(ref_fn(1.5), rel=1e-12)
+
+    # float32 keeps float32
+    f32 = np.array([0.5, 1.5, 2.5], dtype=np.float32)
+    res_f32 = formulate.evaluate(expr, {"x": f32})
+    assert res_f32.dtype == np.float32
+    np.testing.assert_allclose(res_f32, [ref_fn(float(v)) for v in f32], rtol=1e-6)
+
+    # Awkward jagged array (including empty entry and None option)
+    jagged = ak.Array([[0.5, 1.5], [], [2.5, None]])
+    res_ak = formulate.evaluate(expr, {"x": jagged})
+    assert isinstance(res_ak, ak.Array)
+    assert res_ak[1].to_list() == []
+    assert res_ak[2][1] is None
+    np.testing.assert_allclose(
+        res_ak[0].to_list(), [ref_fn(0.5), ref_fn(1.5)], rtol=1e-12
+    )
+    assert res_ak[2][0] == pytest.approx(ref_fn(2.5), rel=1e-12)
+
+    # NumPy object array (uproot library="np" jagged branch)
+    obj = np.empty(2, dtype=object)
+    obj[0] = np.array([0.5, 1.5], dtype=np.float64)
+    obj[1] = np.array([2.5], dtype=np.float64)
+    res_obj = formulate.evaluate(expr, {"x": obj})
+    assert isinstance(res_obj, np.ndarray)
+    assert res_obj.dtype == object
+    np.testing.assert_allclose(res_obj[0], [ref_fn(0.5), ref_fn(1.5)], rtol=1e-12)
+    np.testing.assert_allclose(res_obj[1], [ref_fn(2.5)], rtol=1e-12)
+
+    # pandas-like Series (keeps index and name even when pandas is not installed)
+    class FakeSeries:
+        iloc = None
+
+        def __init__(self, values, index=None, name=None):
+            self.values = np.asarray(values)
+            self.index = index
+            self.name = name
+
+        def to_numpy(self):
+            return self.values
+
+    fake = FakeSeries([0.5, 1.5], index=["a", "b"], name="col")
+    res_fake = formulate.evaluate(expr, {"x": fake})
+    assert isinstance(res_fake, FakeSeries)
+    assert res_fake.index == ["a", "b"]
+    assert res_fake.name == "col"
+    np.testing.assert_allclose(res_fake.values, [ref_fn(0.5), ref_fn(1.5)], rtol=1e-12)
+
+
+def test_special_functions_work_via_root_syntax():
+    x = np.array([0.5, 1.5, 2.5])
+    np.testing.assert_allclose(
+        formulate.evaluate("TMath::Erf(x)", {"x": x}, syntax="root"),
+        [math.erf(v) for v in x],
+        rtol=1e-14,
+    )
+    np.testing.assert_allclose(
+        formulate.evaluate("TMath::Erfc(x)", {"x": x}, syntax="root"),
+        [math.erfc(v) for v in x],
+        rtol=1e-14,
+    )
+    np.testing.assert_allclose(
+        formulate.evaluate("TMath::Gamma(x)", {"x": x}, syntax="root"),
+        [math.gamma(v) for v in x],
+        rtol=1e-12,
+    )
+    np.testing.assert_allclose(
+        formulate.evaluate("TMath::LnGamma(x)", {"x": x}, syntax="root"),
+        [math.lgamma(v) for v in x],
+        rtol=1e-13,
+    )
+    np.testing.assert_allclose(
+        formulate.evaluate(
+            "TMath::Factorial(n)", {"n": np.array([0, 3, 5])}, syntax="root"
+        ),
+        [1.0, 6.0, 120.0],
+        rtol=1e-12,
     )

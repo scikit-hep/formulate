@@ -738,6 +738,16 @@ class Call(AST):
                 )
                 raise ValueError(msg)
             return lambda base, exponent: f"({base} ** {exponent})"
+        if (
+            backend.name == "NumExpr"
+            and self.function == "round"
+            and len(self.arguments) != 1
+        ):
+            msg = (
+                f'Function "round" in {backend.name} takes 1 argument, not '
+                f"{len(self.arguments)}."
+            )
+            raise ValueError(msg)
         function_str = backend.functions.get(self.function)
         if function_str is None:
             display = FUNCTION_DISPLAY_NAMES.get(self.function, self.function)
@@ -753,13 +763,17 @@ class Call(AST):
         :data:`~formulate.identifiers.ARITIES` for why.
         """
         expected = ARITIES[self.function]
-        if len(self.arguments) != expected:
+        got = len(self.arguments)
+        if isinstance(expected, tuple):
+            if got not in expected:
+                display = FUNCTION_DISPLAY_NAMES.get(self.function, self.function)
+                allowed = " or ".join(str(count) for count in expected)
+                msg = f'Function "{display}" takes {allowed} arguments, not {got}.'
+                raise ValueError(msg)
+        elif got != expected:
             display = FUNCTION_DISPLAY_NAMES.get(self.function, self.function)
             plural = "" if expected == 1 else "s"
-            msg = (
-                f'Function "{display}" takes {expected} argument{plural}, not '
-                f"{len(self.arguments)}."
-            )
+            msg = f'Function "{display}" takes {expected} argument{plural}, not {got}.'
             raise ValueError(msg)
 
     def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:

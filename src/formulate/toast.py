@@ -151,7 +151,10 @@ _PYTHON_CONSTANTS = CONSTANTS - {"true", "false"}
 _NUMPY_CONSTANTS = {"pi": "pi", "e": "exp1", "inf": "inf", "nan": "nan"}
 _FLOAT_SPECIALS = {"inf": "inf", "+inf": "inf", "-inf": "neginf", "nan": "nan"}
 _NUMPY_FUNC_NAMES = {
-    numpy_name: canonical for canonical, numpy_name in PYTHON_FUNCTIONS.items()
+    **{numpy_name: canonical for canonical, numpy_name in PYTHON_FUNCTIONS.items()},
+    # Exact NumPy aliases of canonical functions
+    "absolute": "abs",
+    "conjugate": "conj",
 }
 _PYTHON_BARE_FUNC_NAMES = {
     **{
@@ -162,8 +165,18 @@ _PYTHON_BARE_FUNC_NAMES = {
     **_NUMPY_FUNC_NAMES,
     **FUNCTION_ALIASES,
     "complex": "complex",
+    # Special functions evaluated by the Python engine without SciPy
+    "erf": "erf",
+    "erfc": "erfc",
+    "factorial": "factorial",
+    "gamma": "gamma",
+    "lngamma": "lngamma",
 }
-_PYTHON_UNARY_OP_FUNCS = {func: op for op, func in PYTHON_UNARY_FUNCTIONS.items()}
+_NUMPY_UNARY_OP_FUNCS = {
+    **{func: op for op, func in PYTHON_UNARY_FUNCTIONS.items()},
+    "negative": "neg",
+}
+_PYTHON_UNARY_OP_FUNCS = {**_NUMPY_UNARY_OP_FUNCS, "neg": "neg"}
 _PYTHON_BINARY_OP_FUNCS = {func: op for op, func in PYTHON_BINARY_FUNCTIONS.items()}
 _STATEMENT_KEYWORDS = frozenset(
     {
@@ -269,11 +282,13 @@ def _expand_python_func(
     if raw_name.startswith(("np.", "numpy.")):
         _, bare = raw_name.split(".", 1)
         func_table = _NUMPY_FUNC_NAMES
+        unary_op_table = _NUMPY_UNARY_OP_FUNCS
     else:
         bare = raw_name
         func_table = _PYTHON_BARE_FUNC_NAMES
+        unary_op_table = _PYTHON_UNARY_OP_FUNCS
 
-    if (unary_op := _PYTHON_UNARY_OP_FUNCS.get(bare)) is not None:
+    if (unary_op := unary_op_table.get(bare)) is not None:
         if len(arguments) != 1:
             msg = f'Function "{bare}" takes 1 argument, not {len(arguments)}.'
             raise ValueError(msg)
