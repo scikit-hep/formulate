@@ -339,7 +339,15 @@ def test_from_python_string_literals():
 
 
 def test_from_python_float_call_only_folds_special_strings():
-    for bad in ("float(x)", "float(1)", "float('1.5')", "float('inf', 'extra')"):
+    for bad in (
+        "float(x)",
+        "float(1)",
+        "float('1.5')",
+        "float('inf', 'extra')",
+        "float(-'inf')",
+        "float(+'inf')",
+        "float(~'nan')",
+    ):
         with pytest.raises(formulate.UnknownNameError) as excinfo:
             formulate.from_python(bad)
         assert excinfo.value.name == "float"
@@ -380,11 +388,46 @@ def test_from_python_getter():
 
 @pytest.mark.parametrize(
     "bad_call",
-    ["get()", "get('a', 'b')", "get(x)", "get(1)", "get('a' + 'b')"],
+    [
+        "get()",
+        "get('a', 'b')",
+        "get(x)",
+        "get(1)",
+        "get('a' + 'b')",
+        "get(-'a')",
+        "get(~'a')",
+    ],
 )
 def test_from_python_getter_invalid_arguments_raise_type_error(bad_call):
     with pytest.raises(TypeError):
         formulate.from_python(bad_call, getter="get")
+
+
+def test_from_python_string_arguments_may_be_parenthesized():
+    assert formulate.from_python("get(('a'))", getter="get").variables == {"a"}
+    assert str(formulate.from_python("float(('inf'))")) == "inf"
+
+
+@pytest.mark.parametrize(
+    ("source", "pairwise"),
+    [
+        ("max(a, b)", "np.maximum"),
+        ("min(a, b)", "np.minimum"),
+        ("np.max(a, b)", "np.maximum"),
+        ("numpy.min(a, b)", "np.minimum"),
+        ("max(a, b, c)", "np.maximum"),
+        ("min()", "np.minimum"),
+    ],
+)
+def test_from_python_min_max_take_one_argument(source, pairwise):
+    with pytest.raises(ValueError, match=rf"takes 1 argument.*{pairwise}\(a, b\)"):
+        formulate.from_python(source)
+
+
+def test_from_python_pairwise_min_max_spellings():
+    assert formulate.from_python("np.maximum(a, b)").to_root() == "TMath::Max(a, b)"
+    assert formulate.from_python("np.minimum(a, b)").to_root() == "TMath::Min(a, b)"
+    assert formulate.from_python("max(a)").to_root() == "Max$(a)"
 
 
 def test_from_python_caching():

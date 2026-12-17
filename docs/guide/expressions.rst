@@ -256,6 +256,11 @@ and only ``True``, ``False``, formulate's canonical constants (``pi``, ``tau``,
 constants — not lowercase ``true``/``false`` or ROOT/NumExpr aliases such as
 ``e_num`` or ``twopi`` (pass ``recognize_constants=False`` to leave only
 ``True`` and ``False`` as constants).
+As in NumPy, ``min``, ``max`` and ``sum`` reduce a single array (each entry,
+like ROOT's ``Min$``, ``Max$`` and ``Sum$``), so Python's two-argument
+``max(a, b)`` is refused with a hint: the element-wise form is
+``np.maximum(a, b)`` (or ``np.minimum(a, b)``), which converts to
+``TMath::Max``/``TMath::Min``.
 
 A dash below means the language has no faithful equivalent, and converting such
 an expression to it raises ``ValueError`` rather than approximating.

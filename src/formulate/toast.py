@@ -194,13 +194,34 @@ def _eval_string_literal(raw: str) -> str:
         raise ParseError(msg) from err
 
 
+# Python grammar rules that only pass their single child through, so that
+# unwrapping a string literal never steps over an operator such as `neg`.
+_PYTHON_PASS_THROUGH_RULES = frozenset(
+    {
+        "expr",
+        "comp_expr",
+        "or_expr",
+        "xor_expr",
+        "and_expr",
+        "shift_expr",
+        "sum",
+        "term",
+        "factor",
+        "pow",
+        "atom",
+    }
+)
+
+
 def _unwrap_string_literal(node: lark.Tree | lark.Token) -> str | None:
-    """Return the string value if `node` is a single-chain string literal, else None."""
+    """Return the string value if `node` is a (parenthesized) string literal, else None."""
     while isinstance(node, lark.Tree) and len(node.children) == 1:
         if node.data == "literal":
             tok = node.children[0]
             if isinstance(tok, lark.Token) and tok.type == "STRING":
                 return _eval_string_literal(str(tok))
+            return None
+        if node.data not in _PYTHON_PASS_THROUGH_RULES:
             return None
         node = node.children[0]
     return None
@@ -259,6 +280,15 @@ def _expand_python_func(
             msg = f'Function "{bare}" takes 2 arguments, not {len(arguments)}.'
             raise ValueError(msg)
         return arguments, functools.partial(AST.BinaryOperator, binary_op)
+
+    if bare in ("min", "max") and len(arguments) != 1:
+        pairwise = "np.minimum" if bare == "min" else "np.maximum"
+        msg = (
+            f'Function "{raw_name}" takes 1 argument (it reduces each entry), '
+            f"not {len(arguments)}. For the element-wise {bare} of two arrays, "
+            f"use {pairwise}(a, b)."
+        )
+        raise ValueError(msg)
 
     canonical = func_table.get(bare)
     if canonical is None:
