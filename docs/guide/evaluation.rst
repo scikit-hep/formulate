@@ -415,7 +415,7 @@ raises ``ValueError`` without any array work having been done:
 .. jupyter-execute::
 
    try:
-       formulate.evaluate("TMath::Erf(px)", data, syntax="root")
+       formulate.evaluate("TMath::BesselJ0(px)", data, syntax="root")
    except ValueError as error:
        print(error)
 
@@ -428,6 +428,17 @@ raises ``ValueError`` without any array work having been done:
        pt = np.array([[50.0, 20.0], [40.0, 30.0]])
        formulate.evaluate("Sum$(pt) > 60", {"pt": pt}, syntax="root", engine="numexpr")
    except ValueError as error:
+       print(error)
+
+The Python engine's own ``erf``, ``erfc``, ``gamma``, ``lngamma`` and
+``factorial`` compute on real numbers only, so complex input raises
+``TypeError`` rather than losing its imaginary part:
+
+.. jupyter-execute::
+
+   try:
+       formulate.evaluate("gamma(complex(px, 1))", data)
+   except TypeError as error:
        print(error)
 
 If the engine's library is not installed, the ``ModuleNotFoundError`` says how

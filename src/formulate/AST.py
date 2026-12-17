@@ -61,6 +61,7 @@ class _Backend:
     constants: dict[str, Any]
     function_prefix: str = ""
     pow_as_operator: bool = False
+    single_arg_round: bool = False
     unparenthesized_ops: frozenset[str] = frozenset()
     # Operators written as a function call instead of a symbol, mapped to the
     # function name. Take precedence over operator_symbols.
@@ -90,6 +91,7 @@ _NUMEXPR = _Backend(
     functions=NUMEXPR_FUNCTIONS,
     constants=NUMEXPR_CONSTANTS,
     pow_as_operator=True,
+    single_arg_round=True,
     index_format=None,
     encode_invalid_names=True,
 )
@@ -738,6 +740,16 @@ class Call(AST):
                 )
                 raise ValueError(msg)
             return lambda base, exponent: f"({base} ** {exponent})"
+        if (
+            backend.single_arg_round
+            and self.function == "round"
+            and len(self.arguments) != 1
+        ):
+            msg = (
+                f'Function "round" in {backend.name} takes 1 argument, not '
+                f"{len(self.arguments)}."
+            )
+            raise ValueError(msg)
         function_str = backend.functions.get(self.function)
         if function_str is None:
             display = FUNCTION_DISPLAY_NAMES.get(self.function, self.function)
@@ -753,13 +765,17 @@ class Call(AST):
         :data:`~formulate.identifiers.ARITIES` for why.
         """
         expected = ARITIES[self.function]
-        if len(self.arguments) != expected:
+        got = len(self.arguments)
+        if isinstance(expected, tuple):
+            if got not in expected:
+                display = FUNCTION_DISPLAY_NAMES.get(self.function, self.function)
+                allowed = " or ".join(str(count) for count in expected)
+                msg = f'Function "{display}" takes {allowed} arguments, not {got}.'
+                raise ValueError(msg)
+        elif got != expected:
             display = FUNCTION_DISPLAY_NAMES.get(self.function, self.function)
             plural = "" if expected == 1 else "s"
-            msg = (
-                f'Function "{display}" takes {expected} argument{plural}, not '
-                f"{len(self.arguments)}."
-            )
+            msg = f'Function "{display}" takes {expected} argument{plural}, not {got}.'
             raise ValueError(msg)
 
     def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:

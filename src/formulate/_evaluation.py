@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Literal
 
-from . import extras
+from . import _special, extras
 from ._traversal import fold
 from .identifiers import NUMEXPR_CONSTANTS, PYTHON_FUNCTIONS
 
@@ -401,6 +401,11 @@ def _python_tables() -> tuple[
     functions |= {
         "pow": operator.pow,
         "complex": complex_,
+        "erf": _special.erf,
+        "erfc": _special.erfc,
+        "factorial": _special.factorial,
+        "gamma": _special.gamma,
+        "lngamma": _special.lgamma,
         "length": length,
         **{name: reduction(name) for name in REDUCTIONS},
     }

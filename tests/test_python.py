@@ -235,9 +235,34 @@ def test_boolean_constants(expr, expected):
         ("maximum(a, b)", "np.maximum(a, b)"),
         ("numpy.maximum(a, b)", "np.maximum(a, b)"),
         ("logical_and(a, b)", "np.logical_and(a, b)"),
+        ("logical_or(a, b)", "np.logical_or(a, b)"),
+        ("logical_not(a)", "np.logical_not(a)"),
         ("np.logical_and(a, b)", "np.logical_and(a, b)"),
         ("numpy.logical_or(a, b)", "np.logical_or(a, b)"),
         ("np.logical_not(a)", "np.logical_not(a)"),
+        ("absolute(x)", "np.abs(x)"),
+        ("np.absolute(x)", "np.abs(x)"),
+        ("conjugate(x)", "np.conj(x)"),
+        ("np.conjugate(x)", "np.conj(x)"),
+        ("neg(x)", "(-x)"),
+        ("negative(x)", "(-x)"),
+        ("np.negative(x)", "(-x)"),
+        ("cbrt(x)", "np.cbrt(x)"),
+        ("copysign(x, y)", "np.copysign(x, y)"),
+        ("exp2(x)", "np.exp2(x)"),
+        ("fabs(x)", "np.fabs(x)"),
+        ("fmax(x, y)", "np.fmax(x, y)"),
+        ("fmin(x, y)", "np.fmin(x, y)"),
+        ("hypot(x, y)", "np.hypot(x, y)"),
+        ("isfinite(x)", "np.isfinite(x)"),
+        ("isinf(x)", "np.isinf(x)"),
+        ("isnan(x)", "np.isnan(x)"),
+        ("nextafter(x, y)", "np.nextafter(x, y)"),
+        ("rint(x)", "np.rint(x)"),
+        ("round(x)", "np.round(x)"),
+        ("round(x, 2)", "np.round(x, 2)"),
+        ("signbit(x)", "np.signbit(x)"),
+        ("trunc(x)", "np.trunc(x)"),
         ("float('inf')", "float('inf')"),
         ("float('+inf')", "float('inf')"),
         ("float('-inf')", "float('-inf')"),
@@ -267,6 +292,46 @@ def test_from_python_logical_functions_convert_to_root_and_numexpr():
     assert formulate.from_python("np.logical_or(a, b)").to_root() == "(a || b)"
     assert formulate.from_python("np.logical_not(a)").to_root() == "(!a)"
     assert formulate.from_python("np.logical_and(a, b)").to_numexpr() == "(a & b)"
+    assert formulate.from_python("neg(a)").to_root() == "(-a)"
+    assert formulate.from_python("neg(a)").to_numexpr() == "(-a)"
+    assert formulate.from_python("hypot(a, b)").to_root() == "TMath::Hypot(a, b)"
+    assert formulate.from_python("isfinite(a)").to_root() == "TMath::Finite(a)"
+    assert formulate.from_python("isnan(a)").to_root() == "TMath::IsNaN(a)"
+    assert formulate.from_python("round(a)").to_numexpr() == "round(a)"
+    with pytest.raises(
+        ValueError, match='Function "round" in NumExpr takes 1 argument, not 2'
+    ):
+        formulate.from_python("round(a, 2)").to_numexpr()
+
+
+def test_from_python_neg_prefix_and_arity():
+    with pytest.raises(formulate.UnknownNameError):
+        formulate.from_python("np.neg(x)")
+    with pytest.raises(ValueError, match='"neg" takes 1 argument, not 2'):
+        formulate.from_python("neg(a, b)")
+    with pytest.raises(ValueError, match='"negative" takes 1 argument, not 0'):
+        formulate.from_python("np.negative()")
+
+
+@pytest.mark.parametrize(
+    ("source", "root_expected"),
+    [
+        ("erf(x)", "TMath::Erf(x)"),
+        ("erfc(x)", "TMath::Erfc(x)"),
+        ("factorial(x)", "TMath::Factorial(x)"),
+        ("gamma(x)", "TMath::Gamma(x)"),
+        ("tgamma(x)", "TMath::Gamma(x)"),
+        ("lgamma(x)", "TMath::LnGamma(x)"),
+        ("lngamma(x)", "TMath::LnGamma(x)"),
+    ],
+)
+def test_from_python_special_functions(source, root_expected):
+    parsed = formulate.from_python(source)
+    assert parsed.to_root() == root_expected
+    with pytest.raises(ValueError, match="not supported in Python"):
+        parsed.to_python()
+    with pytest.raises(ValueError, match="not supported in NumExpr"):
+        parsed.to_numexpr()
 
 
 def test_from_python_logical_functions_check_arity():

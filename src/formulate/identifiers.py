@@ -163,7 +163,10 @@ FUNCTIONS = {
     "arctanh",
     "ceil",
     "floor",
-    # Functions specific to NumExpr
+    "hypot",
+    "isfinite",
+    "isnan",
+    # Functions specific to NumExpr / Python
     "log1p",
     "expm1",
     "where",
@@ -172,6 +175,19 @@ FUNCTIONS = {
     "imag",
     "complex",
     "contains",
+    "copysign",
+    "isinf",
+    "nextafter",
+    "round",
+    "signbit",
+    "trunc",
+    # Functions specific to Python / NumPy
+    "cbrt",
+    "exp2",
+    "fabs",
+    "fmax",
+    "fmin",
+    "rint",
     # Functions specific to ROOT
     # One argument
     "besseli0",
@@ -190,6 +206,7 @@ FUNCTIONS = {
     "factorial",
     "floornint",
     "freq",
+    "gamma",
     "kolmogorovprob",
     "landaui",
     "lngamma",
@@ -245,6 +262,10 @@ FUNCTIONS = {
 """Canonical names of every function formulate knows."""
 
 FUNCTION_ALIASES = {
+    "absolute": "abs",
+    "conjugate": "conj",
+    "finite": "isfinite",
+    "lgamma": "lngamma",
     "ln": "log",
     "asin": "arcsin",
     "acos": "arccos",
@@ -254,6 +275,7 @@ FUNCTION_ALIASES = {
     "acosh": "arccosh",
     "atanh": "arctanh",
     "power": "pow",
+    "tgamma": "gamma",
 }
 """Other spellings of a function, mapped onto its canonical name."""
 
@@ -279,7 +301,7 @@ OPERATOR_DISPLAY_NAMES = {
 }
 """How to name an operator in an error message, where its canonical name is internal."""
 
-ARITIES = {
+ARITIES: dict[str, int | tuple[int, ...]] = {
     **dict.fromkeys(
         (
             "abs",
@@ -289,15 +311,26 @@ ARITIES = {
             "arcsinh",
             "arctan",
             "arctanh",
+            "cbrt",
             "ceil",
             "conj",
             "cos",
             "cosh",
+            "erf",
+            "erfc",
             "exp",
+            "exp2",
             "expm1",
+            "fabs",
+            "factorial",
             "floor",
+            "gamma",
             "imag",
+            "isfinite",
+            "isinf",
+            "isnan",
             "length",
+            "lngamma",
             "log",
             "log10",
             "log1p",
@@ -306,30 +339,49 @@ ARITIES = {
             "min",
             "prod",
             "real",
+            "rint",
+            "signbit",
             "sin",
             "sinh",
             "sqrt",
             "sum",
             "tan",
             "tanh",
+            "trunc",
         ),
         1,
     ),
     **dict.fromkeys(
-        ("arctan2", "complex", "contains", "pow", "tmath_max", "tmath_min"), 2
+        (
+            "arctan2",
+            "complex",
+            "contains",
+            "copysign",
+            "fmax",
+            "fmin",
+            "hypot",
+            "nextafter",
+            "pow",
+            "tmath_max",
+            "tmath_min",
+        ),
+        2,
     ),
+    "round": (1, 2),
     "where": 3,
 }
 """How many arguments each function takes, for every function that
 :func:`formulate.evaluate` can compute with either engine.
 
-Checked before anything is computed. A NumPy ufunc would otherwise take an
-extra argument as the array to write its result into, so ``sqrt(x, y)`` would
-overwrite ``y``, and NumExpr's own errors for a wrong count name its opcodes
-rather than the function. NumExpr's reductions take an optional axis, which is
-not accepted here: which axes are reduced is fixed, as in ROOT. Converting an
-expression does not check this table, so a function missing from it can still
-be translated with any number of arguments."""
+An ``int`` requires that exact argument count; a ``tuple`` lists multiple
+accepted counts (for example, ``round`` takes 1 or 2 arguments). Checked before
+anything is computed. A NumPy ufunc would otherwise take an extra argument as
+the array to write its result into, so ``sqrt(x, y)`` would overwrite ``y``,
+and NumExpr's own errors for a wrong count name its opcodes rather than the
+function. NumExpr's reductions take an optional axis, which is not accepted
+here: which axes are reduced is fixed, as in ROOT. Converting an expression
+does not check this table, so a function missing from it can still be
+translated with any number of arguments."""
 
 # https://numexpr.readthedocs.io/en/latest/user_guide.html#supported-functions
 NUMEXPR_FUNCTIONS = {
@@ -361,6 +413,15 @@ NUMEXPR_FUNCTIONS = {
     "contains": "contains",
     "ceil": "ceil",
     "floor": "floor",
+    "copysign": "copysign",
+    "hypot": "hypot",
+    "isfinite": "isfinite",
+    "isinf": "isinf",
+    "isnan": "isnan",
+    "nextafter": "nextafter",
+    "round": "round",
+    "signbit": "signbit",
+    "trunc": "trunc",
     "sum": "sum",
     "prod": "prod",
     "min": "min",
@@ -413,6 +474,10 @@ ROOT_FUNCTIONS = {
     "floor": "TMath::Floor",
     "floornint": "TMath::FloorNint",
     "freq": "TMath::Freq",
+    "gamma": "TMath::Gamma",
+    "hypot": "TMath::Hypot",
+    "isfinite": "TMath::Finite",
+    "isnan": "TMath::IsNaN",
     "kolmogorovprob": "TMath::KolmogorovProb",
     "landaui": "TMath::LandauI",
     "lngamma": "TMath::LnGamma",
@@ -484,6 +549,13 @@ PYTHON_FUNCTIONS = {
     "pow": "power",
     # NumExpr has no log2, but ROOT's TMath::Log2 has a NumPy counterpart.
     "log2": "log2",
+    # Plain NumPy functions with no NumExpr spelling
+    "cbrt": "cbrt",
+    "exp2": "exp2",
+    "fabs": "fabs",
+    "fmax": "fmax",
+    "fmin": "fmin",
+    "rint": "rint",
     # np.minimum/maximum are the element-wise equivalents of TMath::Min/Max
     "tmath_min": "minimum",
     "tmath_max": "maximum",

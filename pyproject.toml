@@ -209,6 +209,7 @@ flake8-unused-arguments.ignore-variadic-names = true
 # Evaluation is duck-typed over array libraries it does not import (NumPy,
 # awkward), so its values are genuinely `Any`.
 "src/formulate/_evaluation.py" = ["ANN401"]
+"src/formulate/_special.py" = ["ANN401"]
 
 
 [tool.pylint]

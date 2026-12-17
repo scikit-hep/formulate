@@ -246,7 +246,9 @@ Functions
 In ROOT and NumExpr syntax, names are matched case-insensitively and through a
 table of aliases, so ``TMath::ATan2(y, x)``, ``atan2(y, x)`` and
 ``arctan2(y, x)`` all parse to the same thing. The aliases are ``ln`` for
-``log``, ``power`` for ``pow``, and the
+``log``, ``power`` for ``pow``, ``absolute`` for ``abs``, ``conjugate`` for
+``conj``, ``finite`` for ``isfinite``, ``tgamma`` for ``gamma``, ``lgamma`` for
+``lngamma``, and the
 ``asin``/``acos``/``atan``/``atan2``/``asinh``/``acosh``/``atanh`` spellings of
 the inverse trigonometric functions. In Python syntax (:func:`~formulate.from_python`),
 names are **case-sensitive** (``sin(x)`` works, ``Sin(x)`` is unknown),
@@ -280,10 +282,18 @@ Common functions
      - ``TMath::Sqrt``
      - ``sqrt``
      - ``np.sqrt``
+   * - ``cbrt``
+     - —
+     - —
+     - ``np.cbrt``
    * - ``abs``
      - ``TMath::Abs``
      - ``abs``
      - ``np.abs``
+   * - ``fabs``
+     - —
+     - —
+     - ``np.fabs``
    * - ``pow``
      - ``TMath::Power``
      - ``**``
@@ -292,6 +302,10 @@ Common functions
      - ``TMath::Exp``
      - ``exp``
      - ``np.exp``
+   * - ``exp2``
+     - —
+     - —
+     - ``np.exp2``
    * - ``log``
      - ``TMath::Log``
      - ``log``
@@ -372,10 +386,62 @@ Common functions
      - ``TMath::Floor``
      - ``floor``
      - ``np.floor``
+   * - ``rint``
+     - —
+     - —
+     - ``np.rint``
+   * - ``round``
+     - —
+     - ``round`` (1 arg)
+     - ``np.round``
+   * - ``trunc``
+     - —
+     - ``trunc``
+     - ``np.trunc``
+   * - ``hypot``
+     - ``TMath::Hypot``
+     - ``hypot``
+     - ``np.hypot``
+   * - ``copysign``
+     - —
+     - ``copysign``
+     - ``np.copysign``
+   * - ``nextafter``
+     - —
+     - ``nextafter``
+     - ``np.nextafter``
+   * - ``fmin``
+     - —
+     - —
+     - ``np.fmin``
+   * - ``fmax``
+     - —
+     - —
+     - ``np.fmax``
+   * - ``isfinite``
+     - ``TMath::Finite``
+     - ``isfinite``
+     - ``np.isfinite``
+   * - ``isinf``
+     - —
+     - ``isinf``
+     - ``np.isinf``
+   * - ``isnan``
+     - ``TMath::IsNaN``
+     - ``isnan``
+     - ``np.isnan``
+   * - ``signbit``
+     - —
+     - ``signbit``
+     - ``np.signbit``
 
 ``pow`` has no function spelling in NumExpr, where it is written as the ``**``
 operator; ``TMath::Power(x, y)`` therefore converts to ``(x ** y)``, and a
 ``pow`` call with any other number of arguments has nothing to convert to.
+Similarly, ``round`` accepts one or two arguments in Python (``round(x)`` or
+``round(x, decimals)``), while NumExpr supports only the one-argument form.
+In Python syntax, ``neg(x)`` / ``negative(x)`` / ``np.negative(x)`` also parse
+to unary negation (``-x``).
 
 Array reductions
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -512,9 +578,9 @@ expression.
      - ``BesselI0``, ``BesselI1``, ``BesselJ0``, ``BesselJ1``, ``BesselY0``,
        ``BesselY1``, ``CeilNint``, ``DiLog``, ``Erf``, ``Erfc``,
        ``ErfInverse``, ``ErfcInverse``, ``Even``, ``Factorial``,
-       ``FloorNint``, ``Freq``, ``KolmogorovProb``, ``LandauI``, ``LnGamma``,
-       ``NextPrime``, ``NormQuantile``, ``Odd``, ``StruveH0``, ``StruveH1``,
-       ``StruveL0``, ``StruveL1``
+       ``FloorNint``, ``Freq``, ``Gamma``, ``KolmogorovProb``, ``LandauI``,
+       ``LnGamma``, ``NextPrime``, ``NormQuantile``, ``Odd``, ``StruveH0``,
+       ``StruveH1``, ``StruveL0``, ``StruveL1``
    * - Two
      - ``BesselI``, ``BesselK``, ``Beta``, ``Binomial``,
        ``ChisquareQuantile``, ``Ldexp``, ``Permute``, ``Poisson``,
@@ -724,11 +790,14 @@ non-negative integer literal, and:
   NumPy function -- ``TMath::Min`` and ``TMath::Max`` included;
 * ``complex``, ``length`` and the array reductions ``sum``, ``prod``,
   ``min`` and ``max``, even where the Python column has a dash;
+* the special functions ``erf``, ``erfc``, ``factorial``, ``gamma``
+  (``tgamma``) and ``lngamma`` (``lgamma``), implemented in pure NumPy without
+  requiring SciPy;
 * every constant, including ``inf``, ``neginf`` and ``nan``.
 
-It does not support the ROOT-specific ``TMath`` functions, or NumExpr's
-``contains``; those raise ``ValueError``. Reductions work per entry on 2-D and
-jagged arrays, as in ROOT; see :doc:`evaluation`.
+It does not support the remaining ROOT-specific ``TMath`` functions, or
+NumExpr's ``contains``; those raise ``ValueError``. Reductions work per entry on
+2-D and jagged arrays, as in ROOT; see :doc:`evaluation`.
 
 The ``"numexpr"`` engine supports what converts to NumExpr: the NumExpr column
 of every table on this page, with a reduction only as the outermost operation
