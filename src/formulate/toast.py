@@ -173,6 +173,7 @@ _STATEMENT_KEYWORDS = frozenset(
         "continue",
         "def",
         "del",
+        "for",
         "from",
         "global",
         "import",
@@ -180,6 +181,9 @@ _STATEMENT_KEYWORDS = frozenset(
         "pass",
         "raise",
         "return",
+        "try",
+        "while",
+        "with",
         "yield",
     }
 )

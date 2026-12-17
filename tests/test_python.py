@@ -370,10 +370,13 @@ def test_from_python_getter():
         custom.evaluate({"ArrayI32[10]": np.array([3, 4])}), np.array([6, 8])
     )
 
-    # Non-identifier names from getter are refused by to_python/to_root/to_numexpr
-    for backend in ("to_python", "to_root", "to_numexpr"):
-        with pytest.raises(ValueError, match="cannot be written"):
-            getattr(custom, backend)()
+    # Non-identifier names from getter (including empty dot segments) are
+    # refused by to_python/to_root/to_numexpr
+    for expr_text in ("fetch('ArrayI32[10]') * 2", "fetch('a.')", "fetch('a..b')"):
+        node = formulate.from_python(expr_text, getter="fetch")
+        for backend in ("to_python", "to_root", "to_numexpr"):
+            with pytest.raises(ValueError, match="cannot be written"):
+                getattr(node, backend)()
 
     # Valid identifier names from getter still serialize cleanly
     simple = formulate.from_python("get('x') + 1", getter="get")

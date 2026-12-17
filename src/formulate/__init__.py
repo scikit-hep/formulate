@@ -244,6 +244,9 @@ def from_python(
         symbol.
     :raises TypeError: if `getter` is called with the wrong number of arguments
         or a non-string-literal argument.
+    :raises ValueError: if ``min``/``max`` (which are single-argument array
+        reductions here) or ``logical_and``/``logical_or``/``logical_not`` are
+        called with the wrong number of arguments.
     :raises UnknownNameError: if `exp` calls an unknown function.
 
     .. code-block:: pycon
@@ -301,15 +304,17 @@ def _parse_numexpr_or_hint_root(exp: str) -> AST.AST:
 def _is_unambiguous_root(exp: str) -> bool:
     """Whether `exp` is valid ROOT, and suggesting ROOT could not mislead.
 
-    It could wherever the two languages read the same text differently, since
-    someone who wrote for NumExpr, that is, Python, would get a different
+    It could wherever ROOT and Python/NumExpr read the same text differently,
+    since someone who wrote for Python or NumExpr would get a different
     expression without being told:
 
-    * ``^`` is a power in ROOT and XOR in NumExpr.
+    * ``^`` is a power in ROOT and XOR in Python and NumExpr.
     * ``&`` and ``|`` bind looser than a comparison in ROOT, as in C++, and
-      tighter in NumExpr, so ROOT reads ``a & b == 0`` as ``a & (b == 0)``.
-    * NumExpr refuses a chained comparison such as ``a < x < b``, and ROOT
-      reads it as ``(a < x) < b``, which is not what it means in Python.
+      tighter in Python and NumExpr, so ROOT reads ``a & b == 0`` as
+      ``a & (b == 0)``.
+    * Python and NumExpr refuse a chained comparison such as ``a < x < b``,
+      and ROOT reads it as ``(a < x) < b``, which is not what it means in
+      Python.
 
     The last two show up in the parsed expression as an operation one of
     whose operands is a comparison, so they are held back whether or not the

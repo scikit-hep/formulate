@@ -127,7 +127,10 @@ def _is_valid_symbol_name(name: str) -> bool:
     return (
         first.isidentifier()
         and not iskeyword(first)
-        and all(f"_{part}".isidentifier() and not iskeyword(part) for part in rest)
+        and all(
+            bool(part) and f"_{part}".isidentifier() and not iskeyword(part)
+            for part in rest
+        )
     )
 
 

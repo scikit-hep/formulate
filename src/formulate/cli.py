@@ -76,7 +76,7 @@ def parse_args(args: list[str]) -> str:
     to_group.add_argument(
         "--unnamed-constants",
         action="store_true",
-        help="print the numeric literals it contains, one per line",
+        help="print the numeric and string literals it contains, one per line",
     )
 
     parsed_args = parser.parse_args(args)
