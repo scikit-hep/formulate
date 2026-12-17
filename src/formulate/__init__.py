@@ -115,11 +115,11 @@ def from_root(exp: str, *, variables: Iterable[str] | None = None) -> AST.AST:
         ``tau``). Explicit constant calls such as ``TMath::Pi()`` are still
         parsed as constants.
     :returns: the parsed expression, ready to be rendered to any backend.
-    :raises ParseError: if `exp` is not valid ROOT syntax. The message points
-        at the offending location and suggests fixes for the mistakes people
-        make most often, such as writing ``&`` where ROOT wants ``&&``.
-    :raises ParseError: also if `exp` parses but names something that cannot
-        be a symbol, or passes arguments to a constant.
+    :raises ParseError: if `exp` is not valid ROOT syntax, names something
+        that cannot be a symbol, or passes arguments to a constant. For syntax
+        errors, the message points at the offending location and suggests fixes
+        for the mistakes people make most often, such as writing ``&`` where
+        ROOT wants ``&&``.
     :raises UnknownNameError: if `exp` uses an unknown function, constant, or
         namespace.
 
@@ -151,12 +151,11 @@ def from_numexpr(exp: str, *, variables: Iterable[str] | None = None) -> AST.AST
         rather than a named constant (for example, a variable named ``pi`` or
         ``tau``).
     :returns: the parsed expression, ready to be rendered to any backend.
-    :raises ParseError: if `exp` is not valid NumExpr syntax. The message
-        points at the offending location and suggests fixes for the mistakes
-        people make most often, such as writing ``&&`` where NumExpr wants
-        ``&``.
-    :raises ParseError: also if `exp` parses but names something that cannot
-        be a symbol, or passes arguments to a constant.
+    :raises ParseError: if `exp` is not valid NumExpr syntax, names something
+        that cannot be a symbol, or passes arguments to a constant. For syntax
+        errors, the message points at the offending location and suggests fixes
+        for the mistakes people make most often, such as writing ``&&`` where
+        NumExpr wants ``&``.
     :raises UnknownNameError: if `exp` uses an unknown function or constant.
 
     .. code-block:: pycon
@@ -239,9 +238,9 @@ def from_python(
         ``get('evt/P3/P3.Py')``. Calling `getter` with a non-literal argument
         or the wrong number of arguments raises ``TypeError``.
     :returns: the parsed expression, ready to be evaluated or rendered.
-    :raises ParseError: if `exp` is not a valid single Python expression.
-    :raises ParseError: also if `exp` parses but names something that cannot
-        be a symbol, such as a reserved word like ``lambda`` or ``None``.
+    :raises ParseError: if `exp` is not a valid single Python expression, or
+        names something that cannot be a symbol, such as a reserved word like
+        ``lambda`` or ``None``.
     :raises TypeError: if `getter` is called with the wrong number of arguments
         or a non-string-literal argument.
     :raises ValueError: if ``min``/``max`` (which are single-argument array
@@ -293,7 +292,7 @@ def _parse_numexpr_or_hint_root(exp: str) -> AST.AST:
     try:
         return _parse_numexpr(exp)
     except ParseError as e:
-        if e.lark_error is None:  # pragma: no cover
+        if e.lark_error is None:
             raise
         hint = "pass syntax='root'" if _is_unambiguous_root(exp) else None
         raise exceptions.debug_numexpr(

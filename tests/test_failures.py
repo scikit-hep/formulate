@@ -299,6 +299,9 @@ def test_evaluate_root_hint_with_numexpr_syntax():
     with pytest.raises(ParseError) as excinfo:
         formulate.evaluate("a +", {"a": [1]}, syntax="numexpr")
     assert "pass syntax='root'" not in str(excinfo.value)
+    with pytest.raises(ParseError, match="should not have arguments") as excinfo:
+        formulate.evaluate("pi(a)", {"a": [1]}, syntax="numexpr")
+    assert excinfo.value.lark_error is None
 
 
 def test_namespace_colons_do_not_trigger_the_multi_out_suggestion():
