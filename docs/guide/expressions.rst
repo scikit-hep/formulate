@@ -5,9 +5,14 @@ This page is the reference for what formulate accepts and what it produces: the
 operators of each language, the functions and constants it knows, and the
 handful of constructs it deliberately refuses.
 
-Three languages are involved. ROOT and NumExpr can each be both an input and an
-output; Python is output-only, and is rendered with NumPy function names, so it
-is meant to be evaluated somewhere ``numpy`` is imported as ``np``.
+Three languages are involved — Python, NumExpr, and ROOT — and all three can
+be both parsed (:func:`~formulate.from_python`, :func:`~formulate.from_numexpr`,
+:func:`~formulate.from_root`) and rendered (:meth:`~formulate.AST.AST.to_python`,
+:meth:`~formulate.AST.AST.to_numexpr`, :meth:`~formulate.AST.AST.to_root`).
+Python output is rendered with NumPy function names (``np.`` prefix), so it is
+meant to be evaluated somewhere ``numpy`` is imported as ``np``;
+:func:`~formulate.from_python` also accepts ``np.`` and ``numpy.`` prefixes so
+``to_python()`` output round-trips cleanly.
 What formulate can compute itself, with :func:`formulate.evaluate`, is listed
 under :ref:`expressions-evaluation`.
 
@@ -64,6 +69,10 @@ Arithmetic
      - ``x / y``
      - ``x / y``
      - ``x / y``
+   * - Floor division
+     - —
+     - —
+     - ``x // y``
    * - Power
      - ``x**y``, ``x^y``, ``TMath::Power(x, y)``
      - ``x**y``
@@ -92,8 +101,11 @@ Comparisons
 ``==``, ``!=``, ``>``, ``<``, ``>=`` and ``<=`` are spelled the same way in all
 three languages.
 
-NumExpr does not support chained comparisons, so ``a < b < c`` is rejected on
-input; write ``(a < b) & (b < c)``. ROOT accepts chains, because C++ does, but
+Python and NumExpr do not support chained comparisons, so ``a < b < c`` is
+rejected on input; write ``(a < b) & (b < c)``. Python's logical keywords
+(``and``, ``or``, ``not``) and conditional expressions (``a if c else b``) are
+likewise rejected with hints pointing to ``&``/``|``/``~`` and
+``where(c, a, b)``. ROOT accepts chained comparisons, because C++ does, but
 they mean ``(a < b) < c`` there rather than what they mean in Python — so they
 are almost always a mistake worth rewriting too.
 
@@ -152,6 +164,10 @@ XOR.
      - —
      - ``x ^ y``
      - ``x ^ y``
+   * - Left / right shift
+     - —
+     - —
+     - ``x << y``, ``x >> y``
 
 So a bit mask stays a bit mask, and a logical operator stays logical wherever
 the target language has one:
@@ -227,11 +243,24 @@ an indexed expression cannot be converted to it.
 Functions
 ----------------
 
-Names are matched case-insensitively and through a table of aliases, so
-``TMath::ATan2(y, x)``, ``atan2(y, x)`` and ``arctan2(y, x)`` all parse to the
-same thing. The aliases are ``ln`` for ``log``, ``power`` for ``pow``, and the
+In ROOT and NumExpr syntax, names are matched case-insensitively and through a
+table of aliases, so ``TMath::ATan2(y, x)``, ``atan2(y, x)`` and
+``arctan2(y, x)`` all parse to the same thing. The aliases are ``ln`` for
+``log``, ``power`` for ``pow``, and the
 ``asin``/``acos``/``atan``/``atan2``/``asinh``/``acosh``/``atanh`` spellings of
-the inverse trigonometric functions.
+the inverse trigonometric functions. In Python syntax (:func:`~formulate.from_python`),
+names are **case-sensitive** (``sin(x)`` works, ``Sin(x)`` is unknown),
+``np.`` and ``numpy.`` prefixes are accepted on known functions and constants,
+and only ``True``, ``False``, formulate's canonical constants (``pi``, ``tau``,
+``inf``, ``nan``, etc.) and ``np.``/``numpy.`` constants are recognized as
+constants — not lowercase ``true``/``false`` or ROOT/NumExpr aliases such as
+``e_num`` or ``twopi`` (pass ``recognize_constants=False`` to leave only
+``True`` and ``False`` as constants).
+As in NumPy, ``min``, ``max`` and ``sum`` reduce a single array (each entry,
+like ROOT's ``Min$``, ``Max$`` and ``Sum$``), so Python's two-argument
+``max(a, b)`` is refused with a hint: the element-wise form is
+``np.maximum(a, b)`` (or ``np.minimum(a, b)``), which converts to
+``TMath::Max``/``TMath::Min``.
 
 A dash below means the language has no faithful equivalent, and converting such
 an expression to it raises ``ValueError`` rather than approximating.

@@ -1,7 +1,7 @@
 API Reference
 ======================
 
-Formulate's public interface is small: two functions that parse, one that
+Formulate's public interface is small: three functions that parse, one that
 evaluates, and one class whose methods and properties do everything else.
 
 .. code-block:: pycon

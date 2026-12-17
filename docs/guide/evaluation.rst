@@ -21,18 +21,18 @@ Pass the expression and something that maps each variable name to an array:
 
    formulate.evaluate("sqrt(px**2 + py**2)", data)
 
-A string is read as NumExpr unless ``syntax="root"`` says otherwise. The choice
-matters, since the same characters can mean different things in the two
-languages (see :doc:`issues`):
+A string is read as Python unless ``syntax="numexpr"`` or ``syntax="root"``
+says otherwise. The choice matters, since the same characters can mean
+different things in the languages (see :doc:`issues`):
 
 .. jupyter-execute::
 
    formulate.evaluate("px > 2 && TMath::Sqrt(py) < 2.5", data, syntax="root")
 
-Without it, a ROOT expression that is not valid NumExpr, such as this one,
+Without it, a ROOT expression that is not valid Python, such as this one,
 fails to parse, and the ``ParseError`` suggests passing ``syntax="root"``.
-It does not where ROOT reads the expression differently from NumExpr, as
-with ``^``, a power in ROOT and XOR in NumExpr, since the expression could
+It does not where ROOT reads the expression differently from Python, as
+with ``^``, a power in ROOT and XOR in Python, since the expression could
 have been meant either way.
 
 ``variables`` can be anything indexed by name: a ``dict`` of arrays, an
@@ -53,8 +53,9 @@ zero-dimensional NumPy array in ``"numexpr"``):
 
    formulate.evaluate("2 * pi")
 
-An expression that has already been parsed, by :func:`~formulate.from_root` or
-:func:`~formulate.from_numexpr`, can be evaluated with its
+An expression that has already been parsed, by :func:`~formulate.from_python`,
+:func:`~formulate.from_numexpr` or :func:`~formulate.from_root`, can be
+evaluated with its
 :meth:`~formulate.AST.AST.evaluate` method, or passed to
 :func:`~formulate.evaluate` in place of the string. Parsing once is worthwhile
 if the same expression is computed on many batches of data:
@@ -120,9 +121,8 @@ and in function arguments, as ``TTreeFormula`` does. Otherwise, an expression
 computes the same thing whichever language it was written in:
 
 * ``&&``, ``||`` and ``!`` (ROOT) are **logical** operations, so ``!5`` is
-  ``False``. ``&``, ``|``, ``^`` and ``~`` (NumExpr) are **bitwise**, as they
-  are in NumExpr, so a bit mask tests a bit. On booleans the two families
-  agree:
+  ``False``. ``&``, ``|``, ``^`` and ``~`` (Python and NumExpr) are **bitwise**,
+  so a bit mask tests a bit. On booleans the two families agree:
 
   .. jupyter-execute::
 
@@ -130,9 +130,9 @@ computes the same thing whichever language it was written in:
      print(formulate.evaluate("(flags & 4) != 0", {"flags": flags}))
      print(formulate.evaluate("flags && 4", {"flags": flags}, syntax="root"))
 
-  NumExpr's ``^`` is XOR, so it is not defined for floating-point numbers,
-  and a ``TypeError`` suggests ``**``, or ``syntax="root"``, where ``^`` is a
-  power.
+  Python and NumExpr's ``^`` is XOR, so it is not defined for floating-point
+  numbers, and a ``TypeError`` suggests ``**``, or ``syntax="root"``, where
+  ``^`` is a power.
 * **Integers and booleans in arithmetic** depend on the syntax. ``TTreeFormula``
   computes in ``double``, so in **ROOT syntax** every operand of an arithmetic
   operator (``+``, ``-``, ``*``, ``/``, ``%``, ``**`` and the unary signs) and

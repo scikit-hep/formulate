@@ -81,7 +81,7 @@ def test_function_table_only_uses_canonical_names():
 @pytest.mark.parametrize("name", sorted(CONSTANTS))
 def test_constants_evaluate_to_their_value(name):
     _, _, constants = _evaluation._python_tables()
-    result = formulate.evaluate(name)
+    result = formulate.evaluate(name, syntax="numexpr")
     expected = constants[name]
     if isinstance(expected, float) and math.isnan(expected):
         assert math.isnan(result)
@@ -1237,8 +1237,8 @@ def test_unknown_engine():
 
 
 def test_unknown_syntax():
-    with pytest.raises(ValueError, match="Unknown syntax 'python'"):
-        formulate.evaluate("1", syntax="python")
+    with pytest.raises(ValueError, match="Unknown syntax 'cpp'"):
+        formulate.evaluate("1", syntax="cpp")
 
 
 def test_syntax_is_checked_for_a_parsed_expression_too():
@@ -1455,10 +1455,14 @@ def test_arity_table_matches_the_numexpr_engine(function):
 
 def test_contains_arity_is_checked_by_the_numexpr_engine():
     strings = np.array([b"abc", b"xyz"])
-    result = formulate.evaluate("contains(s, s)", {"s": strings}, engine="numexpr")
+    result = formulate.evaluate(
+        "contains(s, s)", {"s": strings}, syntax="numexpr", engine="numexpr"
+    )
     np.testing.assert_array_equal(result, [True, True])
     with pytest.raises(ValueError, match='"contains" takes 2 arguments, not 1'):
-        formulate.evaluate("contains(s)", {"s": strings}, engine="numexpr")
+        formulate.evaluate(
+            "contains(s)", {"s": strings}, syntax="numexpr", engine="numexpr"
+        )
 
 
 @pytest.mark.parametrize("engine", _evaluation.ENGINES)
@@ -1506,7 +1510,7 @@ def test_a_constant_cannot_hide_a_variable(variables, engine):
 
 def test_a_constant_cannot_hide_a_variable_under_another_spelling():
     with pytest.raises(ValueError, match="'twopi' is read as the constant 'tau'"):
-        formulate.evaluate("twopi * x", {"twopi": X, "x": X})
+        formulate.evaluate("twopi * x", {"twopi": X, "x": X}, syntax="numexpr")
 
 
 @pytest.mark.parametrize(

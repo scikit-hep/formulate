@@ -34,7 +34,10 @@ BINARY_OPERATORS = {
     "sub",
     "mul",
     "div",
+    "floordiv",
     "mod",
+    "lshift",
+    "rshift",
     "lt",
     "gt",
     "lte",
@@ -107,6 +110,9 @@ PYTHON_OPERATOR_SYMBOLS = {
     # PYTHON_UNARY_FUNCTIONS and PYTHON_BINARY_FUNCTIONS instead; see the
     # comment there.
     **COMMON_OPERATOR_SYMBOLS,
+    "floordiv": "//",
+    "lshift": "<<",
+    "rshift": ">>",
     "bitnot": "~",
     "xor": "^",
     "multi_out": ",",
@@ -265,6 +271,9 @@ FUNCTION_DISPLAY_NAMES = {
 # is a power in ROOT, so it is the XOR that ROOT lacks, not the "^".
 OPERATOR_DISPLAY_NAMES = {
     "bitnot": '"~" (bitwise NOT)',
+    "floordiv": '"//" (floor division)',
+    "lshift": '"<<" (left shift)',
+    "rshift": '">>" (right shift)',
     "xor": '"^" (bitwise XOR)',
     "multi_out": '":" (several outputs)',
 }

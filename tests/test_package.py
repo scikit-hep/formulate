@@ -23,6 +23,7 @@ def test_translating_does_not_import_numpy():
         "expression.to_root()\n"
         "expression.to_python()\n"
         "formulate.from_numexpr('where(x > 1, x, 0)').to_numexpr()\n"
+        "formulate.from_python('x // 2 + (y << 1)').to_python()\n"
         "assert 'numpy' not in sys.modules, 'parsing and converting'\n"
     )
     subprocess.run([sys.executable, "-c", script], check=True)

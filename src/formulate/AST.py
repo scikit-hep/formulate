@@ -2,8 +2,9 @@
 
 """The backend-neutral expression tree and the serializers that render it.
 
-:func:`formulate.from_root` and :func:`formulate.from_numexpr` both return an
-:class:`AST`. Its node types (:class:`Literal`, :class:`Symbol`,
+:func:`formulate.from_python`, :func:`formulate.from_numexpr` and
+:func:`formulate.from_root` all return an :class:`AST`. Its node types
+(:class:`Literal`, :class:`Symbol`,
 :class:`UnaryOperator`, :class:`BinaryOperator`, :class:`Matrix`,
 :class:`Call` and :class:`ToFloat`) are frozen dataclasses that hold *canonical* names rather than
 any one language's spelling: ``TMath::ATan2`` and ``arctan2`` both parse to
@@ -24,6 +25,7 @@ import typing
 from abc import ABCMeta, abstractmethod
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from keyword import iskeyword
 from typing import Any
 
 from ordered_set import OrderedSet
@@ -73,6 +75,8 @@ class _Backend:
     # Whether a dotted name is emitted as attribute access, which needs every
     # part of it to be an identifier: `header_0.30_cc_asy_PT` cannot be.
     attribute_names: bool = False
+    # Whether string literals can be rendered by this backend.
+    string_literals: bool = False
     # What to write for each variable instead of its name, if anything. The
     # NumExpr engine passes every variable under a generated name, so that
     # nothing it writes can collide with another variable or with a NumExpr
@@ -109,7 +113,25 @@ _PYTHON = _Backend(
     unary_functions=PYTHON_UNARY_FUNCTIONS,
     binary_functions=PYTHON_BINARY_FUNCTIONS,
     attribute_names=True,
+    string_literals=True,
 )
+
+
+def _is_valid_symbol_name(name: str) -> bool:
+    """Whether `name` can be written as a bare (possibly dotted) symbol.
+
+    Only the first part has to start like an identifier: ROOT reads
+    ``header_0.30_cc_asy_PT`` as one branch name, as written.
+    """
+    first, *rest = name.split(".")
+    return (
+        first.isidentifier()
+        and not iskeyword(first)
+        and all(
+            bool(part) and f"_{part}".isidentifier() and not iskeyword(part)
+            for part in rest
+        )
+    )
 
 
 def _unsupported_operator(operator: str, backend: _Backend) -> str:
@@ -121,8 +143,9 @@ def _unsupported_operator(operator: str, backend: _Backend) -> str:
 class AST(metaclass=ABCMeta):
     """Base class of every expression node.
 
-    Instances are produced by :func:`formulate.from_root` and
-    :func:`formulate.from_numexpr`, not constructed directly, and are
+    Instances are produced by :func:`formulate.from_python`,
+    :func:`formulate.from_numexpr` and :func:`formulate.from_root`, not
+    constructed directly, and are
     immutable: converting an expression never modifies it, so one parsed
     expression can be rendered to as many backends as needed.
 
@@ -265,14 +288,15 @@ class AST(metaclass=ABCMeta):
     def to_python(self) -> str:
         """Render the expression as plain Python, using NumPy for functions.
 
-        Function and constant names are emitted with an ``np.`` prefix, so the
-        result is meant to be evaluated somewhere NumPy is imported as ``np``.
-        This backend is output-only: there is no ``from_python``.
+        Function names are emitted with an ``np.`` prefix, so the result is
+        meant to be evaluated somewhere NumPy is imported as ``np``. The output
+        can also be parsed back with :func:`formulate.from_python`.
 
         :raises ValueError: if the expression uses a construct with no NumPy
             equivalent that can be written as a single name, such as NumExpr's
-            ``contains``, or a dotted name that is not a valid attribute
-            access, such as ``header_0.30_cc_asy_PT``.
+            ``contains``, or a variable name that is not a valid Python
+            identifier or attribute access, such as ``header_0.30_cc_asy_PT``
+            or a non-identifier name from ``getter=``.
 
         .. code-block:: pycon
 
@@ -346,8 +370,8 @@ class AST(metaclass=ABCMeta):
         )
 
     @property
-    def unnamed_constants(self) -> OrderedSet[int | float]:
-        """The numeric literals in the expression, in order of first appearance.
+    def unnamed_constants(self) -> OrderedSet[int | float | str]:
+        """The numeric and string literals in the expression, in order of first appearance.
 
         .. code-block:: pycon
 
@@ -384,19 +408,20 @@ class AST(metaclass=ABCMeta):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Literal(AST):
-    """A number written out in the expression text, such as ``2`` or ``1.5``."""
+    """A literal written out in the expression text, such as ``2``, ``1.5``, or ``'abc'``."""
 
-    value: int | float
+    value: int | float | str
 
     def _children(self) -> Sequence[AST]:
         return ()
 
     def _format(self, *_parts: str) -> str:
-        return str(self.value)
+        return repr(self.value) if isinstance(self.value, str) else str(self.value)
 
     def _serializer(self, backend: _Backend) -> Callable[..., str]:
-        # Keep the base parameter name to satisfy LSP (ty's override check).
-        del backend
+        if isinstance(self.value, str) and not backend.string_literals:
+            msg = f"String literals are not supported in {backend.name}."
+            raise ValueError(msg)
         text = repr(self.value)
         return lambda: text
 
@@ -471,6 +496,9 @@ class Symbol(AST):
                 text = f"({text})"
         elif backend.names is not None:
             text = backend.names[self.name]
+        elif not _is_valid_symbol_name(self.name):
+            msg = f'The name "{self.name}" cannot be written in {backend.name}.'
+            raise ValueError(msg)
         elif "." in self.name:
             if backend.encode_invalid_names:
                 text = _encode_name(self.name)
@@ -498,8 +526,8 @@ class UnaryOperator(AST):
 
     ``operator`` is one of the canonical names in
     :data:`formulate.identifiers.UNARY_OPERATORS`: ``"pos"``, ``"neg"``,
-    ``"inv"`` for ROOT's logical NOT ``!``, or ``"bitnot"`` for NumExpr's
-    bitwise inversion ``~``.
+    ``"inv"`` for ROOT's logical NOT ``!``, or ``"bitnot"`` for Python and
+    NumExpr's bitwise inversion ``~``.
     """
 
     operator: str
@@ -650,7 +678,11 @@ class Matrix(AST):
         # `arr[n - 1]`, selects a different element in every row, which plain
         # indexing cannot express; only fixed positions are supported.
         for index in self.indices:
-            if _is_integer_literal(index) and index.value >= 0:
+            if (
+                isinstance(index, Literal)
+                and isinstance(index.value, int)
+                and index.value >= 0
+            ):
                 continue
             # Only ROOT can index, so its spelling is the one written, without
             # the parentheses ROOT renders every operator in. Anything else,

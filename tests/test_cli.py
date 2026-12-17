@@ -23,6 +23,14 @@ from formulate.cli import main, parse_args
         (["--from-root", "TMath::Sqrt(A)", "--to-python"], "np.sqrt(A)"),
         (["--from-numexpr", "sqrt(A)", "--to-numexpr"], "sqrt(A)"),
         (["--from-root", "A && B", "--to-root"], "(A && B)"),
+        (
+            ["--from-python", "(A & B) | np.sqrt(A)", "--to-root"],
+            "((A & B) | TMath::Sqrt(A))",
+        ),
+        (["--from-python", "A // 2", "--to-python"], "(A // 2)"),
+        (["--from-python", "sqrt(A) + pi", "--variables"], "A"),
+        (["--from-python", "sqrt(A) + pi", "--named-constants"], "pi"),
+        (["--from-python", "A // 2", "--unnamed-constants"], "2"),
     ],
 )
 def test_conversions(args, expected):
@@ -97,6 +105,7 @@ def test_introspection_options(args, expected):
         [],
         # ... nor given twice
         ["--from-root", "A", "--from-numexpr", "A", "--to-root"],
+        ["--from-python", "A", "--from-numexpr", "A", "--to-root"],
         ["--from-root", "A", "--to-root", "--to-numexpr"],
     ],
 )
