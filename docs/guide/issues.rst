@@ -79,6 +79,19 @@ is, like ``%``, a difference in meaning that conversion does not flag. Only
 Guard the division if the distinction matters, for example
 ``where(n != 0, 1 / n, 0)``, which gives ROOT's result in NumExpr.
 
+.. _issues-python-vs-root-indexing:
+
+``x[0]`` means the first entry in Python and the first element of each entry in ROOT
+------------------------------------------------------------------------------------
+
+In Python syntax (:func:`~formulate.from_python`), ``x[0]`` is a
+:class:`~formulate.AST.Subscript` that evaluates directly via Python indexing
+(``operator.getitem``), selecting the first entry of ``x``. In ROOT syntax
+(:func:`~formulate.from_root`), ``x[0]`` is a :class:`~formulate.AST.Matrix`
+that selects element ``0`` *within every entry*, which is why ``to_python()``
+writes it as ``x[:, 0]``. Keep the two syntaxes apart when evaluating indexed
+expressions.
+
 .. _issues-scalar-reductions:
 
 Reductions of a scalar branch reduce the whole array

@@ -29,7 +29,7 @@ The parsed expression also reports what it refers to, through
 
 import functools
 import importlib.resources
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any, Literal
 
 import lark
@@ -243,10 +243,12 @@ def from_python(
         ``lambda`` or ``None``.
     :raises TypeError: if `getter` is called with the wrong number of arguments
         or a non-string-literal argument.
-    :raises ValueError: if ``min``/``max`` (which are single-argument array
-        reductions here) or ``logical_and``/``logical_or``/``logical_not`` are
-        called with the wrong number of arguments.
-    :raises UnknownNameError: if `exp` calls an unknown function.
+    :raises ValueError: if ``neg``/``negative`` or
+        ``logical_and``/``logical_or``/``logical_not`` are called with the
+        wrong number of arguments or with keyword arguments.
+    :raises UnknownNameError: if `exp` calls an unknown ``np.``/``numpy.``
+        function. Bare unknown call targets such as ``foo(x)`` are parsed as
+        user function calls and resolved at evaluation time.
 
     .. code-block:: pycon
 
@@ -342,12 +344,13 @@ def evaluate(
     *,
     syntax: Literal["python", "numexpr", "root"] = "python",
     engine: Literal["python", "numexpr"] = "python",
+    functions: Mapping[str, Callable[..., Any]] | None = None,
 ) -> Any:  # noqa: ANN401
     """Compute an expression on arrays.
 
     The first axis of every array is the entries: ``Sum$``, ``Min$`` and the
-    other reductions give one value per entry, as in ROOT, and ``arr[i]``
-    picks a position within every entry. The default ``"python"`` engine
+    other reductions give one value per entry, as in ROOT, and ROOT syntax's
+    ``arr[i]`` picks a position within every entry. The default ``"python"`` engine
     dispatches through Python's :mod:`operator` module and NumPy ufuncs with
     native Python/NumPy typing, preserving containers such as pandas
     ``Series`` and NumPy object arrays. In ROOT syntax, integers become
@@ -375,9 +378,11 @@ def evaluate(
         the expression has no variables.
     :param syntax: the language a string `expression` is written in:
         ``"python"`` (the default), ``"numexpr"`` or ``"root"``. It matters:
-        ``a^b`` is XOR in Python and NumExpr and a power in ROOT, and ROOT
-        syntax computes arithmetic and function arguments (except ``Length$``)
-        in floating point. Ignored when `expression` is already parsed.
+        ``a^b`` is XOR in Python and NumExpr and a power in ROOT, ``x[0]`` is
+        the first entry in Python and the first element of every entry in ROOT
+        (see :ref:`issues-python-vs-root-indexing`), and ROOT syntax computes
+        arithmetic and function arguments (except ``Length$``) in floating
+        point. Ignored when `expression` is already parsed.
     :param engine: what computes the result. ``"python"`` (the default)
         dispatches through Python operators and NumPy ufuncs with native
         Python/NumPy types and containers, and supports the most. ``"numexpr"``
@@ -385,6 +390,17 @@ def evaluate(
         uses NumExpr's types, and accepts only what :meth:`AST.to_numexpr` can
         render, with a reduction only as the outermost operation. Both work on
         NumPy and awkward arrays, jagged ones included.
+    :param functions: optional mapping of user-defined functions for
+        ``engine="python"``. In Python syntax, bare call targets are resolved
+        in `functions` first (accepting any Python spelling such as ``atan2``
+        or ``minimum``, replacing built-ins and skipping built-in arity and
+        keyword checks so arbitrary positional and keyword arguments are
+        accepted), then in formulate's built-ins, otherwise raising
+        :class:`UnknownNameError`. Calls in ROOT or NumExpr syntax, and calls
+        written with an explicit ``np.``/``numpy.`` prefix, are never
+        replaced. Bare names resolve in `variables`, then `functions`, then
+        (only when passed directly as an argument to a user function, e.g.
+        ``apply(sqrt, x)``) built-in functions, then constants.
     :returns: the computed value (an array, scalar, ``Series``, or a tuple for
         ROOT's ``a:b``). A bare variable is returned untouched by the
         ``"python"`` engine; the ``"numexpr"`` engine returns a
@@ -394,9 +410,14 @@ def evaluate(
         ``a && b``, the message suggests ``syntax='root'``.
     :raises NameError: if a variable is missing from `variables`. Every
         missing name is listed.
+    :raises UnknownNameError: if a call target is not found in `functions` or
+        formulate's built-ins.
+    :raises AttributeError: if attribute access targets a private (``_``),
+        unsafe, callable, or missing attribute.
     :raises ValueError: if the engine cannot compute the expression, a
-        function gets the wrong number of arguments, a bare constant name is
-        also in `variables`, or `syntax` or `engine` is unknown.
+        function gets the wrong number of arguments, a bare constant name in
+        ROOT/NumExpr syntax is also in `variables`, or `syntax` or `engine`
+        is unknown.
     :raises IndexError: if ``arr[i]`` reaches past the end of a NumPy array,
         or ``arr`` has no axis to index besides the entries, as a 1-D array
         does. Past the end of an awkward entry, the value is missing instead.
@@ -437,4 +458,4 @@ def evaluate(
             f"{type(expression).__name__}."
         )
         raise TypeError(msg)
-    return expression.evaluate(variables, engine=engine)
+    return expression.evaluate(variables, engine=engine, functions=functions)

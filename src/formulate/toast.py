@@ -225,9 +225,70 @@ _PYTHON_PASS_THROUGH_RULES = frozenset(
         "term",
         "factor",
         "pow",
+        "postfix",
         "atom",
     }
 )
+
+
+def _build_attr(target: AST.AST, parts: tuple[str, ...]) -> AST.AST:
+    node = target
+    for part in parts:
+        node = AST.Attribute(node, part)
+    return node
+
+
+def _expand_slice(
+    start: lark.Tree | lark.Token | None,
+    stop: lark.Tree | lark.Token | None,
+    step: lark.Tree | lark.Token | None,
+) -> tuple[Sequence[Any], Callable[..., AST.AST]]:
+    has_start = start is not None
+    has_stop = stop is not None
+    has_step = step is not None
+    children = tuple(part for part in (start, stop, step) if part is not None)
+
+    def build(*parts: AST.AST) -> AST.Slice:
+        it = iter(parts)
+        return AST.Slice(
+            next(it) if has_start else None,
+            next(it) if has_stop else None,
+            next(it) if has_step else None,
+        )
+
+    return children, build
+
+
+def _split_python_args(
+    raw_args: Sequence[Any],
+) -> tuple[tuple[Any, ...], tuple[str, ...], tuple[Any, ...]]:
+    pos_nodes: list[Any] = []
+    kw_names: list[str] = []
+    kw_nodes: list[Any] = []
+    seen_kw: set[str] = set()
+    for raw_arg in raw_args:
+        arg_node = (
+            raw_arg.children[0]
+            if isinstance(raw_arg, lark.Tree) and raw_arg.data == "arg"
+            else raw_arg
+        )
+        if isinstance(arg_node, lark.Tree) and arg_node.data == "kwarg":
+            kw_name = str(arg_node.children[0])
+            if "." in kw_name or not kw_name.isidentifier() or iskeyword(kw_name):
+                msg = f'Invalid keyword argument name "{kw_name}".'
+                raise ParseError(msg)
+            if kw_name in seen_kw:
+                msg = f'Keyword argument repeated: "{kw_name}".'
+                raise ParseError(msg)
+            seen_kw.add(kw_name)
+            kw_names.append(kw_name)
+            kw_nodes.append(arg_node.children[1])
+        else:
+            if kw_names:
+                msg = "Positional argument follows keyword argument."
+                raise ParseError(msg)
+            pos_nodes.append(arg_node)
+    return tuple(pos_nodes), tuple(kw_names), tuple(kw_nodes)
 
 
 def _unwrap_string_literal(node: lark.Tree | lark.Token) -> str | None:
@@ -261,11 +322,16 @@ def _expand_python_func(
         )
         raise ParseError(msg)
 
+    pos_nodes, kw_names, kw_nodes = _split_python_args(arguments)
+
     if getter is not None and raw_name == getter:
-        if len(arguments) != 1:
-            msg = f"{getter}() takes exactly 1 argument, got {len(arguments)}."
+        if kw_names:
+            msg = f"{getter}() does not accept keyword arguments."
             raise TypeError(msg)
-        target = _unwrap_string_literal(arguments[0])
+        if len(pos_nodes) != 1:
+            msg = f"{getter}() takes exactly 1 argument, got {len(pos_nodes)}."
+            raise TypeError(msg)
+        target = _unwrap_string_literal(pos_nodes[0])
         if target is None:
             msg = f"{getter}() argument must be a string literal."
             raise TypeError(msg)
@@ -273,47 +339,68 @@ def _expand_python_func(
 
     if (
         raw_name == "float"
-        and len(arguments) == 1
-        and (text := _unwrap_string_literal(arguments[0])) is not None
+        and not kw_names
+        and len(pos_nodes) == 1
+        and (text := _unwrap_string_literal(pos_nodes[0])) is not None
         and (special := _FLOAT_SPECIALS.get(text.strip().lower())) is not None
     ):
         return (), _constant(AST.Symbol(special))
 
-    if raw_name.startswith(("np.", "numpy.")):
+    is_numpy_prefixed = raw_name.startswith(("np.", "numpy."))
+    if is_numpy_prefixed:
         _, bare = raw_name.split(".", 1)
         func_table = _NUMPY_FUNC_NAMES
         unary_op_table = _NUMPY_UNARY_OP_FUNCS
+    elif "." in raw_name:
+        msg = f'Method calls such as "{raw_name}(...)" are not supported.'
+        raise ParseError(msg)
+    elif iskeyword(raw_name):
+        msg = f'The name "{raw_name}" is not a valid function name.'
+        raise ParseError(msg)
     else:
         bare = raw_name
         func_table = _PYTHON_BARE_FUNC_NAMES
         unary_op_table = _PYTHON_UNARY_OP_FUNCS
 
     if (unary_op := unary_op_table.get(bare)) is not None:
-        if len(arguments) != 1:
-            msg = f'Function "{bare}" takes 1 argument, not {len(arguments)}.'
+        if kw_names:
+            msg = f'Function "{bare}" does not accept keyword arguments.'
             raise ValueError(msg)
-        return arguments, functools.partial(AST.UnaryOperator, unary_op)
+        if len(pos_nodes) != 1:
+            msg = f'Function "{bare}" takes 1 argument, not {len(pos_nodes)}.'
+            raise ValueError(msg)
+        return pos_nodes, functools.partial(AST.UnaryOperator, unary_op)
 
     if (binary_op := _PYTHON_BINARY_OP_FUNCS.get(bare)) is not None:
-        if len(arguments) != 2:
-            msg = f'Function "{bare}" takes 2 arguments, not {len(arguments)}.'
+        if kw_names:
+            msg = f'Function "{bare}" does not accept keyword arguments.'
             raise ValueError(msg)
-        return arguments, functools.partial(AST.BinaryOperator, binary_op)
-
-    if bare in ("min", "max") and len(arguments) != 1:
-        pairwise = "np.minimum" if bare == "min" else "np.maximum"
-        msg = (
-            f'Function "{raw_name}" takes 1 argument (it reduces each entry), '
-            f"not {len(arguments)}. For the element-wise {bare} of two arrays, "
-            f"use {pairwise}(a, b)."
-        )
-        raise ValueError(msg)
+        if len(pos_nodes) != 2:
+            msg = f'Function "{bare}" takes 2 arguments, not {len(pos_nodes)}.'
+            raise ValueError(msg)
+        return pos_nodes, functools.partial(AST.BinaryOperator, binary_op)
 
     canonical = func_table.get(bare)
-    if canonical is None:
-        msg = f'Unknown function or constant "{raw_name}"'
-        raise UnknownNameError(msg, name=raw_name)
-    return arguments, lambda *args: AST.Call(canonical, args)
+    user_defined = canonical is None
+    if user_defined:
+        if is_numpy_prefixed:
+            msg = f'Unknown function or constant "{raw_name}"'
+            raise UnknownNameError(msg, name=raw_name)
+        # Written as is, and marked, since it may happen to be one of
+        # formulate's internal names, such as `length`.
+        canonical = raw_name
+    n_pos = len(pos_nodes)
+
+    def build(*vals: AST.AST) -> AST.Call:
+        return AST.Call(
+            canonical,
+            vals[:n_pos],
+            tuple(zip(kw_names, vals[n_pos:], strict=True)),
+            user_defined=user_defined,
+            replaceable=not user_defined and not is_numpy_prefixed,
+        )
+
+    return (*pos_nodes, *kw_nodes), build
 
 
 def _expand_python_symbol(
@@ -355,7 +442,12 @@ def _expand_python_symbol(
     )
     bare_name = written if is_constant else None
     return (), _constant(
-        AST.Symbol(written, bare_name=bare_name, is_constant=is_constant)
+        AST.Symbol(
+            written,
+            bare_name=bare_name,
+            is_constant=is_constant,
+            shadowable=is_constant,
+        )
     )
 
 
@@ -391,6 +483,25 @@ def _expand(
         case lark.Tree(data="matr", children=(array, *indices)):
             children = [array, *(elem.children[0] for elem in indices)]
             return children, lambda mat, *ind: AST.Matrix(mat, ind)
+
+        case lark.Tree(data="attr", children=(target, attr_token)):
+            parts = tuple(str(attr_token).split("."))
+            for part in parts:
+                if not part.isidentifier() or iskeyword(part):
+                    msg = f'Invalid attribute name "{part}".'
+                    raise ParseError(msg)
+            return (target,), functools.partial(_build_attr, parts=parts)
+
+        case lark.Tree(data="subscript", children=(target, subscript_list)):
+            return (target, *subscript_list.children), lambda val, *idx: AST.Subscript(
+                val, idx
+            )
+
+        case lark.Tree(data="slice2", children=(start, stop)):
+            return _expand_slice(start, stop, None)
+
+        case lark.Tree(data="slice3", children=(start, stop, step)):
+            return _expand_slice(start, stop, step)
 
         case lark.Tree(data="func", children=(func_name, trailer)):
             arg_list = trailer.children[0]

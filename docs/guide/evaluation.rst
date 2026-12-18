@@ -242,20 +242,83 @@ if they do not fit), and functions such as ``sqrt``, ``exp``, ``abs`` and
 :ref:`type differences between the engines <issues-engine-types>` for the full
 comparison.
 
-A bare name the expression reads as a constant, such as ``pi`` or ``tau``,
-cannot also be a variable: if ``variables`` has a value under that name,
-evaluation raises ``ValueError`` rather than silently using the constant.
-To treat such a name as a variable instead, parse the expression first with
-``variables=``, which takes the names
+In ROOT and NumExpr syntax, a bare name the expression reads as a constant,
+such as ``pi`` or ``tau``, cannot also be a variable: if ``variables`` has a
+value under that name, evaluation raises ``ValueError`` rather than silently
+using the constant. To treat such a name as a variable instead, parse the
+expression first with ``variables=``, which takes the names
 (for example ``formulate.from_root("tau + phi", variables=["tau", "phi"])``, or
-``variables=events.fields`` for an awkward record array).
-A constant written as a call, such as ``TMath::TwoPi()``, could not have meant a
-variable, so a ``tau`` branch in the same data is no conflict:
+``variables=events.fields`` for an awkward record array). Explicit constants
+written as a call, such as ``TMath::TwoPi()``, could not have meant a variable,
+so a ``tau`` branch in the same data is no conflict:
 
 .. jupyter-execute::
 
    events = {"phi": np.array([0.5, 3.0]), "tau": np.array([1.0, 2.0])}
    formulate.evaluate("TMath::TwoPi() - phi", events, syntax="root")
+
+In Python syntax, bare constants (other than ``True`` and ``False``) are
+shadowed by a matching key in ``variables`` (or ``functions``), while explicit
+constants such as ``np.pi`` always refer to the constant:
+
+.. jupyter-execute::
+
+   formulate.evaluate("np.pi + pi", {"pi": np.array([1.0, 2.0])})
+
+The constant is still a constant when parsing, though, so it is not in the
+expression's :attr:`~formulate.AST.AST.variables`. Code that loads only the
+names listed there, rather than passing all of its data, never sees the
+conflict and uses the constant. Pass the names the data has as ``variables=``
+when parsing, and a ``pi`` among them is listed as a variable:
+
+.. jupyter-execute::
+
+   print(formulate.from_python("pi * r").variables)
+   print(formulate.from_python("pi * r", variables=["pi", "r"]).variables)
+
+User functions, attribute access, and indexing
+----------------------------------------------
+
+With ``engine="python"``, :func:`formulate.evaluate` and
+:meth:`~formulate.AST.AST.evaluate` accept a ``functions=`` mapping of
+user-defined callables:
+
+* **Call targets** resolve in ``functions=`` first (shadowing built-ins and
+  skipping built-in arity checks, so arbitrary positional and keyword arguments
+  are accepted), then in formulate's built-ins, otherwise raising
+  :class:`~formulate.UnknownNameError`. A key can be any spelling Python syntax
+  reads as a built-in, such as ``atan2`` or ``minimum``. Only a call written
+  as a bare name in Python syntax can be replaced: ``functions=`` can replace
+  ``sqrt(x)``, but ``np.sqrt(x)`` always means NumPy's function, and a call in
+  ROOT or NumExpr syntax, such as ``TMath::Sqrt(x)``, always means
+  formulate's built-in.
+* **Bare names** resolve in ``variables``, then ``functions=``, then constants.
+  A name passed directly to a user function, as in ``apply(sqrt, x)``, can
+  also be a built-in function, which is the one the name runs when called:
+  ``apply(sum, x)`` sums every entry, as ``sum(x)`` does. Anywhere else, such
+  a name with no value is a missing variable.
+* **Keyword arguments** work on user functions, and on the built-ins
+  :data:`~formulate.identifiers.KEYWORD_ARGUMENTS` lists (for example
+  ``round(px / 3, decimals=1)``); any other raises ``ValueError``.
+* **Attribute access** on computed or parenthesized expressions (such as
+  ``(x + y).real`` or ``(x).thing.other``) goes through a guarded lookup that
+  refuses private names (starting with ``_``), unsafe Python frame/code
+  attributes (such as ``gi_frame`` and ``f_globals``), and any callable
+  attribute (raising ``AttributeError``).
+* **Python subscripting and slicing** (``x[0]``, ``x[1:5]``, ``x[:, 0]``,
+  ``x[mask]``) evaluate directly via Python indexing (``operator.getitem``),
+  unlike ROOT-syntax ``x[0]`` which indexes within every entry.
+
+.. jupyter-execute::
+
+   formulate.evaluate(
+       "apply(sqrt, px)",
+       data,
+       functions={"apply": lambda fn, a: fn(a)},
+   )
+
+The ``"numexpr"`` engine refuses ``functions=`` when an expression calls a
+user function or shadows a called built-in.
 
 Engines
 ------------------

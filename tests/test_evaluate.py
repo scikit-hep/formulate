@@ -1272,14 +1272,24 @@ def test_parse_errors_propagate():
 ROOT_HINT = "This is valid ROOT syntax. If it was written for ROOT, pass syntax='root'."
 
 
-@pytest.mark.parametrize("expression", ["a && b", "a || !b", "x[0] > 1", "a:b"])
-def test_root_syntax_is_suggested_when_numexpr_fails(expression):
+@pytest.mark.parametrize("expression", ["a && b", "a || !b", "a:b"])
+def test_root_syntax_is_suggested_when_python_fails(expression):
     with pytest.raises(formulate.ParseError) as info:
         formulate.evaluate(expression, {"a": X, "b": Y, "x": M})
     message = str(info.value)
     assert ROOT_HINT in message
-    # It comes first, ahead of the suggestions for rewriting as NumExpr, which
+    # It comes first, ahead of the suggestions for rewriting as Python, which
     # are kept.
+    suggestions = message.split("how to fix the error:\n")[1]
+    assert suggestions.startswith(f"- {ROOT_HINT}")
+
+
+@pytest.mark.parametrize("expression", ["a && b", "a || !b", "x[0] > 1", "a:b"])
+def test_root_syntax_is_suggested_when_numexpr_fails(expression):
+    with pytest.raises(formulate.ParseError) as info:
+        formulate.evaluate(expression, {"a": X, "b": Y, "x": M}, syntax="numexpr")
+    message = str(info.value)
+    assert ROOT_HINT in message
     suggestions = message.split("how to fix the error:\n")[1]
     assert suggestions.startswith(f"- {ROOT_HINT}")
 
@@ -1511,6 +1521,7 @@ def test_arity_is_checked_before_any_computation(monkeypatch):
 
 
 @pytest.mark.parametrize("engine", _evaluation.ENGINES)
+@pytest.mark.parametrize("syntax", ["numexpr", "root"])
 @pytest.mark.parametrize(
     "variables",
     [
@@ -1520,9 +1531,35 @@ def test_arity_is_checked_before_any_computation(monkeypatch):
     ],
     ids=["dict", "awkward", "structured"],
 )
-def test_a_constant_cannot_hide_a_variable(variables, engine):
+def test_a_constant_cannot_hide_a_variable(variables, syntax, engine):
     with pytest.raises(ValueError, match="'tau' is read as the constant 'tau'"):
-        formulate.evaluate("tau > 3", variables, engine=engine)
+        formulate.evaluate("tau > 3", variables, syntax=syntax, engine=engine)
+
+
+@pytest.mark.parametrize("engine", _evaluation.ENGINES)
+@pytest.mark.parametrize(
+    "variables",
+    [
+        {"tau": X},
+        ak.Array({"tau": X}),
+        np.zeros(4, dtype=[("tau", "f8")]),
+    ],
+    ids=["dict", "awkward", "structured"],
+)
+def test_python_syntax_variables_shadow_bare_constants(variables, engine):
+    expected = variables["tau"] > 3
+    actual = formulate.evaluate("tau > 3", variables, syntax="python", engine=engine)
+    np.testing.assert_array_equal(actual, expected)
+
+
+def test_python_syntax_explicit_constants_are_not_shadowed():
+    data = {"pi": np.array([1.0, 2.0])}
+    np.testing.assert_allclose(
+        formulate.evaluate("np.pi + pi", data), np.pi + data["pi"]
+    )
+    # True and False are keywords in Python and cannot be shadowed
+    with pytest.raises(ValueError, match="'True' is read as the constant 'true'"):
+        formulate.evaluate("True", {"True": np.array([0])})
 
 
 def test_a_constant_cannot_hide_a_variable_under_another_spelling():
@@ -1580,7 +1617,12 @@ def test_a_constant_written_as_a_bare_name_is_checked_in_any_container():
             return {"pi": X, "x": X}[name]
 
     with pytest.raises(ValueError, match="'pi' is read as the constant 'pi'"):
-        formulate.evaluate("pi * x", Columns())
+        formulate.evaluate("pi * x", Columns(), syntax="numexpr")
+    np.testing.assert_allclose(
+        formulate.evaluate("tau * x", Columns(), syntax="numexpr"), 2 * np.pi * X
+    )
+    # In Python syntax, the variable shadows the bare constant instead.
+    np.testing.assert_allclose(formulate.evaluate("pi * x", Columns()), X * X)
     np.testing.assert_allclose(formulate.evaluate("tau * x", Columns()), 2 * np.pi * X)
 
 
@@ -1595,7 +1637,12 @@ def test_checking_for_a_constant_reads_no_data():
     read = []
     variables = Lazy(x=X, tau=X)
     with pytest.raises(ValueError, match="'tau' is read"):
-        formulate.evaluate("tau * x", variables)
+        formulate.evaluate("tau * x", variables, syntax="numexpr")
+    formulate.evaluate("pi * x", variables, syntax="numexpr")
+    assert set(read) == {"x"}
+
+    # In Python syntax, an absent constant is still never read via __getitem__.
+    read.clear()
     formulate.evaluate("pi * x", variables)
     assert set(read) == {"x"}
 

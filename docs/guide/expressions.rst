@@ -226,19 +226,47 @@ what lets it be the one operator that is never parenthesized: were it allowed
 to nest, ``(a:b)+c`` would have to serialize as ``a : b + c`` and would read
 back as ``a:(b+c)``.
 
-Indexing
-----------------
+Indexing and slicing
+--------------------
 
 ROOT indexes with one bracket pair per dimension and Python with a single
-comma-separated pair; formulate translates between the two spellings:
+comma-separated pair. ROOT's indices select within every entry, so
+``to_python()`` keeps the entry axis whole with a leading ``:``, which NumPy and
+awkward read the same way:
 
 .. jupyter-execute::
 
    print(formulate.from_root("arr[0]").to_root())
-   print(formulate.from_root("energies[i][j]").to_python())
+   print(formulate.from_root("energies[2][1]").to_python())
+
+That is only true of a fixed position, though. With an index that is itself an
+array, such as ROOT's ``energies[n]``, NumPy's ``energies[:, n]`` pairs every
+entry with every index rather than each entry with its own, so ``to_python()``
+raises ``ValueError`` for anything but a non-negative integer literal, as
+evaluating does.
+
+Python syntax (:func:`~formulate.from_python`) additionally supports full
+Python subscripting and slicing — ``x[0]``, ``x[-1]``, ``x[1:5]``, ``x[::2]``,
+``x[:, 0]``, ``x[1:4, ::-1]``, ``x[mask]``, ``(x + y)[0]`` and ``x[0][1]`` —
+represented as :class:`~formulate.AST.Subscript` and
+:class:`~formulate.AST.Slice` nodes separate from ROOT's per-entry
+:class:`~formulate.AST.Matrix`.
 
 NumExpr has no indexing at all — arrays are passed in whole, already sliced — so
-an indexed expression cannot be converted to it.
+indexed or sliced expressions cannot be converted to it, and Python
+subscripting/slicing cannot be converted to ROOT either.
+
+Attribute access
+----------------
+
+In Python syntax, dotted bare names such as ``jet.pt`` stay a single
+:class:`~formulate.AST.Symbol` (for split-branch and record lookup), while
+postfix ``.attr`` on a computed or parenthesized expression — such as
+``(x + y).real``, ``(x).real``, ``(x + 1).thing.other``, ``f(x).real`` or
+``x[0].real`` — parses as an :class:`~formulate.AST.Attribute` node.
+Attributes can never be called as methods (``(x).sum()`` and ``a.b()`` are
+parse errors), and attribute access is refused by ``to_root()`` and
+``to_numexpr()``.
 
 Functions
 ----------------
@@ -251,18 +279,27 @@ table of aliases, so ``TMath::ATan2(y, x)``, ``atan2(y, x)`` and
 ``lngamma``, and the
 ``asin``/``acos``/``atan``/``atan2``/``asinh``/``acosh``/``atanh`` spellings of
 the inverse trigonometric functions. In Python syntax (:func:`~formulate.from_python`),
-names are **case-sensitive** (``sin(x)`` works, ``Sin(x)`` is unknown),
+names are **case-sensitive** (``sin(x)`` works, ``Sin(x)`` is not a built-in),
 ``np.`` and ``numpy.`` prefixes are accepted on known functions and constants,
-and only ``True``, ``False``, formulate's canonical constants (``pi``, ``tau``,
-``inf``, ``nan``, etc.) and ``np.``/``numpy.`` constants are recognized as
-constants — not lowercase ``true``/``false`` or ROOT/NumExpr aliases such as
-``e_num`` or ``twopi`` (pass ``recognize_constants=False`` to leave only
-``True`` and ``False`` as constants).
+keyword arguments are supported (``round(x / 3, decimals=1)`` on the built-ins
+that take them, any on user functions such as
+``func(a, b=2, c="fast")``; refused by ``to_root()`` and ``to_numexpr()``), and
+any bare call target ``f(...)`` parses as a :class:`~formulate.AST.Call` even
+if formulate does not know ``f`` (rendered verbatim by ``to_python()`` and
+resolved via ``functions=`` at evaluation time; refused by ``to_root()`` and
+``to_numexpr()``). Only ``True``, ``False``, formulate's canonical constants
+(``pi``, ``tau``, ``inf``, ``nan``, etc.) and ``np.``/``numpy.`` constants are
+recognized as constants — not lowercase ``true``/``false`` or ROOT/NumExpr
+aliases such as ``e_num`` or ``twopi`` (pass ``recognize_constants=False`` to
+leave only ``True`` and ``False`` as constants).
 As in NumPy, ``min``, ``max`` and ``sum`` reduce a single array (each entry,
-like ROOT's ``Min$``, ``Max$`` and ``Sum$``), so Python's two-argument
-``max(a, b)`` is refused with a hint: the element-wise form is
-``np.maximum(a, b)`` (or ``np.minimum(a, b)``), which converts to
-``TMath::Max``/``TMath::Min``.
+like ROOT's ``Min$``, ``Max$`` and ``Sum$``), so converting or evaluating
+built-in two-argument ``max(a, b)`` raises ``ValueError`` with a hint pointing
+to ``np.maximum(a, b)`` / ``np.minimum(a, b)`` (which convert to
+``TMath::Max``/``TMath::Min``), unless ``min``/``max`` is shadowed via
+``functions=`` when evaluating. A call to a name that is not a Python-syntax
+built-in is a user function even if it matches one of formulate's internal
+names, so ``length(x)`` is not ROOT's ``Length$``.
 
 A dash below means the language has no faithful equivalent, and converting such
 an expression to it raises ``ValueError`` rather than approximating.
@@ -804,7 +841,11 @@ of every table on this page, with a reduction only as the outermost operation
 (see :ref:`issues-engines`).
 
 In both engines every function takes a fixed number of arguments, and a call
-with any other number raises ``ValueError`` before anything is computed. The
+with any other number raises ``ValueError`` before anything is computed. A
+built-in accepts only the keyword arguments
+:data:`~formulate.identifiers.KEYWORD_ARGUMENTS` lists for it, which so far is
+``round``'s ``decimals``; any other, such as ``out=`` on a ufunc, raises
+``ValueError`` when converting or evaluating. The
 reductions take exactly one: NumExpr's optional axis argument is not accepted,
 since what they reduce is always fixed: every axis after the first, which is
 all the values of each entry.

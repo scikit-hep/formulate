@@ -6,6 +6,7 @@
 :func:`formulate.from_root` all return an :class:`AST`. Its node types
 (:class:`Literal`, :class:`Symbol`,
 :class:`UnaryOperator`, :class:`BinaryOperator`, :class:`Matrix`,
+:class:`Attribute`, :class:`Subscript`, :class:`Slice`,
 :class:`Call` and :class:`ToFloat`) are frozen dataclasses that hold *canonical* names rather than
 any one language's spelling: ``TMath::ATan2`` and ``arctan2`` both parse to
 ``Call(function="arctan2", ...)``. Where two languages spell *different*
@@ -33,10 +34,13 @@ from ordered_set import OrderedSet
 from ._evaluation import _Evaluator
 from ._evaluation import evaluate as _evaluate
 from ._traversal import fold
+from .exceptions import UnknownNameError
 from .identifiers import (
     ARITIES,
     CONSTANTS,
     FUNCTION_DISPLAY_NAMES,
+    FUNCTIONS,
+    KEYWORD_ARGUMENTS,
     NUMEXPR_CONSTANTS,
     NUMEXPR_FUNCTIONS,
     NUMEXPR_OPERATOR_SYMBOLS,
@@ -67,9 +71,9 @@ class _Backend:
     # function name. Take precedence over operator_symbols.
     unary_functions: dict[str, str] = field(default_factory=dict)
     binary_functions: dict[str, str] = field(default_factory=dict)
-    index_format: str | None = (
-        "python"  # None = forbidden, "root" = [x][y], "python" = [x,y]
-    )
+    # None = forbidden, "root" = x[i][j], "python" = x[:, i, j]: ROOT's
+    # indices select within every entry, so Python keeps the entry axis whole.
+    index_format: str | None = "python"
     # Whether a name this backend cannot spell is hex-encoded rather than
     # emitted as written. See `_encode_name`.
     encode_invalid_names: bool = False
@@ -78,6 +82,12 @@ class _Backend:
     attribute_names: bool = False
     # Whether string literals can be rendered by this backend.
     string_literals: bool = False
+    # Whether Python subscript/slice indexing can be rendered by this backend.
+    subscripts: bool = False
+    # Whether keyword arguments can be rendered by this backend.
+    keyword_arguments: bool = False
+    # Whether unknown user functions can be rendered verbatim by this backend.
+    user_functions: bool = False
     # What to write for each variable instead of its name, if anything. The
     # NumExpr engine passes every variable under a generated name, so that
     # nothing it writes can collide with another variable or with a NumExpr
@@ -116,6 +126,9 @@ _PYTHON = _Backend(
     binary_functions=PYTHON_BINARY_FUNCTIONS,
     attribute_names=True,
     string_literals=True,
+    subscripts=True,
+    keyword_arguments=True,
+    user_functions=True,
 )
 
 
@@ -315,13 +328,15 @@ class AST(metaclass=ABCMeta):
         variables: Any = None,  # noqa: ANN401
         *,
         engine: typing.Literal["python", "numexpr"] = "python",
+        functions: Mapping[str, Callable[..., Any]] | None = None,
     ) -> Any:  # noqa: ANN401
         """Compute the expression on arrays.
 
         This is :func:`formulate.evaluate` for an expression that has already
         been parsed, which is worth doing when the same expression is computed
         on many batches of data; see there for the parameters (including the
-        mapping contract on `variables`), the result and the errors.
+        mapping contract on `variables` and user-supplied `functions`), the
+        result and the errors.
 
         .. code-block:: pycon
 
@@ -331,7 +346,7 @@ class AST(metaclass=ABCMeta):
             >>> expression.evaluate({"x": np.array([3.0]), "y": np.array([4.0])})
             array([5.])
         """
-        return _evaluate(self, variables, engine)
+        return _evaluate(self, variables, engine, functions=functions)
 
     @property
     def variables(self) -> OrderedSet[str]:
@@ -454,6 +469,7 @@ class Symbol(AST):
     name: str
     bare_name: str | None = field(default=None, repr=False, kw_only=True)
     is_constant: bool = field(default=False, repr=False, kw_only=True)
+    shadowable: bool = field(default=False, repr=False, kw_only=True)
 
     def __init__(
         self,
@@ -461,6 +477,7 @@ class Symbol(AST):
         *,
         bare_name: str | None = None,
         is_constant: bool | None = None,
+        shadowable: bool = False,
     ) -> None:
         object.__setattr__(self, "name", name)
         object.__setattr__(self, "bare_name", bare_name)
@@ -469,6 +486,7 @@ class Symbol(AST):
             "is_constant",
             name in CONSTANTS if is_constant is None else is_constant,
         )
+        object.__setattr__(self, "shadowable", shadowable)
 
     def __repr__(self) -> str:
         # A variable that shares a constant's name prints and renders like
@@ -486,6 +504,14 @@ class Symbol(AST):
     def _serializer(self, backend: _Backend) -> Callable[..., str]:
         text = self.name
         if self.is_constant:
+            if (
+                self.shadowable
+                and self.bare_name is not None
+                and backend.names is not None
+                and self.bare_name in backend.names
+            ):
+                text = backend.names[self.bare_name]
+                return lambda: text
             const = backend.constants.get(self.name)
             if const is None:
                 msg = f'Constant "{self.name}" is not supported in {backend.name}.'
@@ -517,8 +543,17 @@ class Symbol(AST):
     def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:
         # Every constant has a value in every engine, and every variable was
         # bound before evaluation started, so neither lookup can miss.
-        table = evaluator.constants if self.is_constant else evaluator.values
-        value = table[self.name]
+        if self.is_constant:
+            if (
+                self.shadowable
+                and self.bare_name is not None
+                and self.bare_name in evaluator.values
+            ):
+                value = evaluator.values[self.bare_name]
+            else:
+                value = evaluator.constants[self.name]
+        else:
+            value = evaluator.values[self.name]
         return lambda: value
 
 
@@ -649,7 +684,10 @@ class Matrix(AST):
 
     ROOT writes one bracket pair per index and Python writes a single
     comma-separated one, so the same node renders as ``arr[1][2]`` for ROOT and
-    ``arr[1, 2]`` for Python. NumExpr has no indexing at all and rejects it.
+    ``arr[:, 1, 2]`` for Python: ROOT's indices select within every entry, so
+    the Python spelling keeps the entry axis whole with a leading ``:``. (Read
+    back with :func:`~formulate.from_python`, that is a
+    :class:`Subscript`.) NumExpr has no indexing at all and rejects it.
     """
 
     var: AST
@@ -667,15 +705,20 @@ class Matrix(AST):
             msg = f"Matrix operations are forbidden in {backend.name}."
             raise ValueError(msg)
         root_style = backend.index_format == "root"
+        if not root_style:
+            # `x[:, n]` with an array `n` is NumPy's outer indexing, every
+            # entry by every index, not one element per entry as in ROOT.
+            self._check_fixed_indices(backend.name)
 
         def build(var_str: str, *indices: str) -> str:
             if root_style:
                 return var_str + "".join(f"[{elem}]" for elem in indices)
-            return var_str + "[" + ", ".join(indices) + "]"
+            return var_str + "[:, " + ", ".join(indices) + "]"
 
         return build
 
-    def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:
+    def _check_fixed_indices(self, where: str) -> None:
+        """Raise unless every index is a non-negative integer literal."""
         # An index that varies from entry to entry, such as ROOT's
         # `arr[n - 1]`, selects a different element in every row, which plain
         # indexing cannot express; only fixed positions are supported.
@@ -703,32 +746,196 @@ class Matrix(AST):
                 written = f"{written}; negative indices are not supported"
             msg = (
                 f"Only non-negative integer literals can be used as indices in "
-                f"{evaluator.name}, not {written}."
+                f"{where}, not {written}."
             )
             raise ValueError(msg)
+
+    def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:
+        self._check_fixed_indices(evaluator.name)
         # The node itself, for the error to name what was being indexed.
         return functools.partial(evaluator.index, self)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
+class Attribute(AST):
+    """An attribute access on a computed expression, such as ``(x + y).real``.
+
+    Dotted variable names such as ``jet.pt`` stay a single :class:`Symbol`;
+    ``Attribute`` is produced only for postfix ``.attr`` on a non-bare
+    expression (including parenthesized ``(x).real``). An ``Attribute`` can
+    never be a call target, and evaluation reads it through a guarded lookup
+    that refuses private/unsafe names and callable attributes.
+    """
+
+    value: AST
+    attr: str
+
+    def _children(self) -> Sequence[AST]:
+        return (self.value,)
+
+    def _format(self, *parts: str) -> str:
+        return f"{parts[0]}.{self.attr}"
+
+    def _serializer(self, backend: _Backend) -> Callable[..., str]:
+        if not backend.attribute_names:
+            msg = f"Attribute access is not supported in {backend.name}."
+            raise ValueError(msg)
+        attr = self.attr
+        if isinstance(self.value, (Symbol, Literal)):
+            return lambda value: f"({value}).{attr}"
+        return lambda value: f"{value}.{attr}"
+
+    def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:
+        return functools.partial(evaluator.getattr, self.attr)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class Slice(AST):
+    """A slice inside a Python subscript, such as ``1:5`` or ``::-1``."""
+
+    start: AST | None = None
+    stop: AST | None = None
+    step: AST | None = None
+
+    def _children(self) -> Sequence[AST]:
+        return tuple(
+            part for part in (self.start, self.stop, self.step) if part is not None
+        )
+
+    def _format(self, *parts: str) -> str:
+        it = iter(parts)
+        start = "" if self.start is None else next(it)
+        stop = "" if self.stop is None else next(it)
+        if self.step is None:
+            return f"{start}:{stop}"
+        return f"{start}:{stop}:{next(it)}"
+
+    def _serializer(self, backend: _Backend) -> Callable[..., str]:
+        if not backend.subscripts:
+            msg = f"Slicing is not supported in {backend.name}."
+            raise ValueError(msg)
+        return self._format
+
+    def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:
+        del evaluator
+        has_start = self.start is not None
+        has_stop = self.stop is not None
+        has_step = self.step is not None
+
+        def build(*parts: object) -> slice:
+            it = iter(parts)
+            start = next(it) if has_start else None
+            stop = next(it) if has_stop else None
+            step = next(it) if has_step else None
+            return slice(start, stop, step)
+
+        return build
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class Subscript(AST):
+    """A Python subscript operation, such as ``x[0]``, ``x[1:5]``, or ``x[:, 0]``.
+
+    Unlike :class:`Matrix` (which represents ROOT's per-entry indexing),
+    ``Subscript`` evaluates directly via Python's :func:`operator.getitem`.
+    """
+
+    value: AST
+    indices: tuple[AST, ...]
+
+    def _children(self) -> Sequence[AST]:
+        return (self.value, *self.indices)
+
+    def _format(self, *parts: str) -> str:
+        value_str, *indices = parts
+        return f"{value_str}[{', '.join(indices)}]"
+
+    def _serializer(self, backend: _Backend) -> Callable[..., str]:
+        if not backend.subscripts:
+            msg = f"Subscript indexing is not supported in {backend.name}."
+            raise ValueError(msg)
+        return self._format
+
+    def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:
+        return evaluator.subscript
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class Call(AST):
-    """A function applied to zero or more arguments.
+    """A function applied to zero or more positional and keyword arguments.
 
     ``function`` is a canonical name from
-    :data:`formulate.identifiers.FUNCTIONS`, which is what makes
-    ``TMath::ATan2``, ``atan2`` and ``arctan2`` the same node.
+    :data:`formulate.identifiers.FUNCTIONS` (or a user-defined function name
+    in Python syntax), which is what makes ``TMath::ATan2``, ``atan2`` and
+    ``arctan2`` the same node.
+
+    ``user_defined`` marks a Python-syntax call to a name formulate does not
+    know as a built-in, which only ``functions=`` can supply when evaluating.
+    It is what keeps a user's ``length(x)`` from becoming ROOT's ``Length$``
+    just because ``length`` is also one of formulate's internal names. A
+    function name outside ``FUNCTIONS`` is user-defined either way.
+
+    ``replaceable`` marks a built-in that ``functions=`` can replace when
+    evaluating: only a Python-syntax call written as a bare name, such as
+    ``sqrt(x)``. One written ``np.sqrt(x)``, or ``TMath::Sqrt(x)`` in ROOT
+    syntax, always means formulate's built-in.
     """
 
     function: str
     arguments: tuple[AST, ...]
+    keywords: tuple[tuple[str, AST], ...] = ()
+    user_defined: bool = field(default=False, repr=False, kw_only=True)
+    replaceable: bool = field(default=False, repr=False, kw_only=True)
+
+    @property
+    def _is_user_defined(self) -> bool:
+        return self.user_defined or self.function not in FUNCTIONS
+
+    def _user_function(
+        self, user_functions: Mapping[str, Callable[..., Any]]
+    ) -> Callable[..., Any] | None:
+        """The function from ``functions=`` this call runs, or None for a built-in."""
+        if self._is_user_defined or self.replaceable:
+            return user_functions.get(self.function)
+        return None
+
+    def _check_keywords(self) -> None:
+        """Raise unless the built-in accepts every keyword argument given."""
+        allowed = KEYWORD_ARGUMENTS.get(self.function, frozenset())
+        for name, _ in self.keywords:
+            if name not in allowed:
+                display = FUNCTION_DISPLAY_NAMES.get(self.function, self.function)
+                only = (
+                    f" (only {', '.join(repr(n) for n in sorted(allowed))})"
+                    if allowed
+                    else ""
+                )
+                msg = (
+                    f'Function "{display}" does not accept the keyword argument '
+                    f'"{name}"{only}.'
+                )
+                raise ValueError(msg)
 
     def _children(self) -> Sequence[AST]:
-        return self.arguments
+        if not self.keywords:
+            return self.arguments
+        return (*self.arguments, *(value for _, value in self.keywords))
 
     def _format(self, *parts: str) -> str:
-        return f"{self.function}({', '.join(parts)})"
+        if not self.keywords:
+            return f"{self.function}({', '.join(parts)})"
+        n_pos = len(self.arguments)
+        pos_parts = parts[:n_pos]
+        kw_parts = [
+            f"{name}={val}"
+            for (name, _), val in zip(self.keywords, parts[n_pos:], strict=True)
+        ]
+        return f"{self.function}({', '.join((*pos_parts, *kw_parts))})"
 
     def _serializer(self, backend: _Backend) -> Callable[..., str]:
+        if self.keywords and not backend.keyword_arguments:
+            msg = f"Keyword arguments are not supported in {backend.name}."
+            raise ValueError(msg)
         if backend.pow_as_operator and self.function == "pow":
             # The backend has no pow() to fall back on: it is spelled as the
             # binary ** operator, so any other arity has nothing to render to.
@@ -750,13 +957,41 @@ class Call(AST):
                 f"{len(self.arguments)}."
             )
             raise ValueError(msg)
-        function_str = backend.functions.get(self.function)
+        if not self._is_user_defined:
+            self._check_keywords()
+        if not self._is_user_defined and self.function in ("min", "max"):
+            # Python's two-argument max(a, b) is a different function from
+            # the per-entry reduction, and converting it would change what it
+            # computes in every backend; only evaluation can tell whether
+            # `functions=` replaces it.
+            self._check_arity()
+        function_str = (
+            None if self._is_user_defined else backend.functions.get(self.function)
+        )
         if function_str is None:
-            display = FUNCTION_DISPLAY_NAMES.get(self.function, self.function)
-            msg = f'Function "{display}" is not supported in {backend.name}.'
-            raise ValueError(msg)
-        name = f"{backend.function_prefix}{function_str}"
-        return lambda *args: f"{name}({', '.join(args)})"
+            if backend.user_functions and self._is_user_defined:
+                name = self.function
+            else:
+                display = (
+                    self.function
+                    if self._is_user_defined
+                    else FUNCTION_DISPLAY_NAMES.get(self.function, self.function)
+                )
+                msg = f'Function "{display}" is not supported in {backend.name}.'
+                raise ValueError(msg)
+        else:
+            name = f"{backend.function_prefix}{function_str}"
+        if not self.keywords:
+            return lambda *args: f"{name}({', '.join(args)})"
+        n_pos = len(self.arguments)
+        kw_names = tuple(k for k, _ in self.keywords)
+
+        def build(*args: str) -> str:
+            pos = args[:n_pos]
+            kws = [f"{k}={v}" for k, v in zip(kw_names, args[n_pos:], strict=True)]
+            return f"{name}({', '.join((*pos, *kws))})"
+
+        return build
 
     def _check_arity(self) -> None:
         """Raise unless the call has as many arguments as its function takes.
@@ -765,7 +1000,7 @@ class Call(AST):
         :data:`~formulate.identifiers.ARITIES` for why.
         """
         expected = ARITIES[self.function]
-        got = len(self.arguments)
+        got = len(self.arguments) + len(self.keywords)
         if isinstance(expected, tuple):
             if got not in expected:
                 display = FUNCTION_DISPLAY_NAMES.get(self.function, self.function)
@@ -776,13 +1011,42 @@ class Call(AST):
             display = FUNCTION_DISPLAY_NAMES.get(self.function, self.function)
             plural = "" if expected == 1 else "s"
             msg = f'Function "{display}" takes {expected} argument{plural}, not {got}.'
+            if self.function in ("min", "max"):
+                pairwise = "np.minimum" if self.function == "min" else "np.maximum"
+                msg = (
+                    f'Function "{display}" takes 1 argument (it reduces each '
+                    f"entry), not {got}. For the element-wise {self.function} "
+                    f"of two arrays, use {pairwise}(a, b)."
+                )
             raise ValueError(msg)
 
     def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:
-        function = evaluator.functions.get(self.function)
+        user_function = self._user_function(evaluator.user_functions)
+        is_user = user_function is not None
+        if is_user:
+            function = user_function
+        elif self._is_user_defined:
+            function = None
+        else:
+            function = evaluator.functions.get(self.function)
         if function is None:
-            display = FUNCTION_DISPLAY_NAMES.get(self.function, self.function)
-            msg = f'Function "{display}" is not supported in {evaluator.name}.'
-            raise ValueError(msg)
-        self._check_arity()
-        return function
+            if not self._is_user_defined:
+                display = FUNCTION_DISPLAY_NAMES.get(self.function, self.function)
+                msg = f'Function "{display}" is not supported in {evaluator.name}.'
+                raise ValueError(msg)
+            msg = f'Unknown function "{self.function}".'
+            raise UnknownNameError(msg, name=self.function)
+        if not is_user:
+            self._check_keywords()
+            self._check_arity()
+        if not self.keywords:
+            return function
+        n_pos = len(self.arguments)
+        kw_names = tuple(k for k, _ in self.keywords)
+
+        def invoke(*args: object) -> Any:  # noqa: ANN401
+            return function(
+                *args[:n_pos], **dict(zip(kw_names, args[n_pos:], strict=True))
+            )
+
+        return invoke
