@@ -397,7 +397,7 @@ def _expand_python_func(
             vals[:n_pos],
             tuple(zip(kw_names, vals[n_pos:], strict=True)),
             user_defined=user_defined,
-            numpy_qualified=is_numpy_prefixed,
+            replaceable=not user_defined and not is_numpy_prefixed,
         )
 
     return (*pos_nodes, *kw_nodes), build

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 
 import numpy as np
 import pytest
@@ -44,7 +45,6 @@ ROOT_TO_PYTHON = [
     ("a**b**c**d", "(a ** (b ** (c ** d)))"),
     # Chained indices become a single NumPy tuple index
     ("a[45][1]", "a[:, 45, 1]"),
-    ("mat1[a**23][mat2[45 - -34]]", "mat1[:, (a ** 23), mat2[:, (45 - (-34))]]"),
     # Functions get the np. prefix
     ("TMath::sqrt(4)", "np.sqrt(4)"),
     ("pow(a, 2)", "np.power(a, 2)"),
@@ -926,11 +926,58 @@ def test_keyword_arguments_evaluation():
         formulate.evaluate("round(x / 3, decimals=1)", {"x": x}),
         np.round(x / 3, decimals=1),
     )
-    # Built-in arity check includes keyword arguments (e.g. prevents sqrt(x, out=y))
-    with pytest.raises(ValueError, match='"sqrt" takes 1 argument, not 2'):
-        formulate.evaluate("sqrt(x, out=y)", {"x": x, "y": x})
+    assert formulate.from_python("round(x, decimals=1)").to_python() == (
+        "np.round(x, decimals=1)"
+    )
+    # A keyword argument counts towards the built-in's arity
     with pytest.raises(ValueError, match='"round" takes 1 or 2 arguments, not 3'):
         formulate.evaluate("round(x, 1, decimals=2)", {"x": x})
+
+
+@pytest.mark.parametrize(
+    ("source", "message"),
+    [
+        # A ufunc would overwrite `y` with the result
+        ("sqrt(x, out=y)", '"sqrt" does not accept the keyword argument "out".'),
+        ("arctan2(x, x2=y)", '"arctan2" does not accept the keyword argument "x2".'),
+        ("where(x > 1, x, y=y)", '"where" does not accept the keyword argument "y".'),
+        (
+            "round(x, ndigits=1)",
+            '"round" does not accept the keyword argument "ndigits" (only \'decimals\').',
+        ),
+    ],
+)
+def test_builtins_refuse_keyword_arguments_they_do_not_take(source, message):
+    x = np.array([1.0, 2.0])
+    parsed = formulate.from_python(source)
+    with pytest.raises(ValueError, match=re.escape(message)):
+        parsed.to_python()
+    with pytest.raises(ValueError, match=re.escape(message)):
+        parsed.evaluate({"x": x, "y": x})
+
+
+def test_user_functions_replacing_builtins_take_any_keyword():
+    x = np.array([1.0, 2.0])
+    funcs = {"round": lambda a, ndigits: a + ndigits}
+    np.testing.assert_array_equal(
+        formulate.evaluate("round(x, ndigits=1)", {"x": x}, functions=funcs), x + 1
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "syntax", "data"),
+    [
+        ("TMath::Sqrt(x)", "root", {"x": np.array([4.0])}),
+        ("Length$(x)", "root", {"x": np.array([[4.0, 1.0]])}),
+        ("sqrt(x)", "numexpr", {"x": np.array([4.0])}),
+    ],
+)
+def test_functions_replace_only_bare_python_calls(source, syntax, data):
+    funcs = {"sqrt": lambda a: a * 1000, "length": lambda a: a * 1000}
+    expected = formulate.evaluate(source, data, syntax=syntax)
+    np.testing.assert_array_equal(
+        formulate.evaluate(source, data, syntax=syntax, functions=funcs), expected
+    )
 
 
 # --- User functions and D4 resolution order ---

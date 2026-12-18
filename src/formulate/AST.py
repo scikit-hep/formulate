@@ -40,6 +40,7 @@ from .identifiers import (
     CONSTANTS,
     FUNCTION_DISPLAY_NAMES,
     FUNCTIONS,
+    KEYWORD_ARGUMENTS,
     NUMEXPR_CONSTANTS,
     NUMEXPR_FUNCTIONS,
     NUMEXPR_OPERATOR_SYMBOLS,
@@ -704,6 +705,10 @@ class Matrix(AST):
             msg = f"Matrix operations are forbidden in {backend.name}."
             raise ValueError(msg)
         root_style = backend.index_format == "root"
+        if not root_style:
+            # `x[:, n]` with an array `n` is NumPy's outer indexing, every
+            # entry by every index, not one element per entry as in ROOT.
+            self._check_fixed_indices(backend.name)
 
         def build(var_str: str, *indices: str) -> str:
             if root_style:
@@ -712,7 +717,8 @@ class Matrix(AST):
 
         return build
 
-    def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:
+    def _check_fixed_indices(self, where: str) -> None:
+        """Raise unless every index is a non-negative integer literal."""
         # An index that varies from entry to entry, such as ROOT's
         # `arr[n - 1]`, selects a different element in every row, which plain
         # indexing cannot express; only fixed positions are supported.
@@ -740,9 +746,12 @@ class Matrix(AST):
                 written = f"{written}; negative indices are not supported"
             msg = (
                 f"Only non-negative integer literals can be used as indices in "
-                f"{evaluator.name}, not {written}."
+                f"{where}, not {written}."
             )
             raise ValueError(msg)
+
+    def _evaluator(self, evaluator: _Evaluator) -> Callable[..., Any]:
+        self._check_fixed_indices(evaluator.name)
         # The node itself, for the error to name what was being indexed.
         return functools.partial(evaluator.index, self)
 
@@ -866,16 +875,17 @@ class Call(AST):
     just because ``length`` is also one of formulate's internal names. A
     function name outside ``FUNCTIONS`` is user-defined either way.
 
-    ``numpy_qualified`` marks a Python-syntax call written with an ``np.`` or
-    ``numpy.`` prefix, which always means NumPy's function: ``functions=``
-    can replace ``sqrt(x)``, but not ``np.sqrt(x)``.
+    ``replaceable`` marks a built-in that ``functions=`` can replace when
+    evaluating: only a Python-syntax call written as a bare name, such as
+    ``sqrt(x)``. One written ``np.sqrt(x)``, or ``TMath::Sqrt(x)`` in ROOT
+    syntax, always means formulate's built-in.
     """
 
     function: str
     arguments: tuple[AST, ...]
     keywords: tuple[tuple[str, AST], ...] = ()
     user_defined: bool = field(default=False, repr=False, kw_only=True)
-    numpy_qualified: bool = field(default=False, repr=False, kw_only=True)
+    replaceable: bool = field(default=False, repr=False, kw_only=True)
 
     @property
     def _is_user_defined(self) -> bool:
@@ -885,9 +895,26 @@ class Call(AST):
         self, user_functions: Mapping[str, Callable[..., Any]]
     ) -> Callable[..., Any] | None:
         """The function from ``functions=`` this call runs, or None for a built-in."""
-        if self.numpy_qualified:
-            return None
-        return user_functions.get(self.function)
+        if self._is_user_defined or self.replaceable:
+            return user_functions.get(self.function)
+        return None
+
+    def _check_keywords(self) -> None:
+        """Raise unless the built-in accepts every keyword argument given."""
+        allowed = KEYWORD_ARGUMENTS.get(self.function, frozenset())
+        for name, _ in self.keywords:
+            if name not in allowed:
+                display = FUNCTION_DISPLAY_NAMES.get(self.function, self.function)
+                only = (
+                    f" (only {', '.join(repr(n) for n in sorted(allowed))})"
+                    if allowed
+                    else ""
+                )
+                msg = (
+                    f'Function "{display}" does not accept the keyword argument '
+                    f'"{name}"{only}.'
+                )
+                raise ValueError(msg)
 
     def _children(self) -> Sequence[AST]:
         if not self.keywords:
@@ -930,6 +957,8 @@ class Call(AST):
                 f"{len(self.arguments)}."
             )
             raise ValueError(msg)
+        if not self._is_user_defined:
+            self._check_keywords()
         if not self._is_user_defined and self.function in ("min", "max"):
             # Python's two-argument max(a, b) is a different function from
             # the per-entry reduction, and converting it would change what it
@@ -1008,6 +1037,7 @@ class Call(AST):
             msg = f'Unknown function "{self.function}".'
             raise UnknownNameError(msg, name=self.function)
         if not is_user:
+            self._check_keywords()
             self._check_arity()
         if not self.keywords:
             return function

@@ -237,7 +237,13 @@ awkward read the same way:
 .. jupyter-execute::
 
    print(formulate.from_root("arr[0]").to_root())
-   print(formulate.from_root("energies[i][j]").to_python())
+   print(formulate.from_root("energies[2][1]").to_python())
+
+That is only true of a fixed position, though. With an index that is itself an
+array, such as ROOT's ``energies[n]``, NumPy's ``energies[:, n]`` pairs every
+entry with every index rather than each entry with its own, so ``to_python()``
+raises ``ValueError`` for anything but a non-negative integer literal, as
+evaluating does.
 
 Python syntax (:func:`~formulate.from_python`) additionally supports full
 Python subscripting and slicing — ``x[0]``, ``x[-1]``, ``x[1:5]``, ``x[::2]``,
@@ -275,7 +281,8 @@ table of aliases, so ``TMath::ATan2(y, x)``, ``atan2(y, x)`` and
 the inverse trigonometric functions. In Python syntax (:func:`~formulate.from_python`),
 names are **case-sensitive** (``sin(x)`` works, ``Sin(x)`` is not a built-in),
 ``np.`` and ``numpy.`` prefixes are accepted on known functions and constants,
-keyword arguments are supported (``round(x / 3, decimals=1)``,
+keyword arguments are supported (``round(x / 3, decimals=1)`` on the built-ins
+that take them, any on user functions such as
 ``func(a, b=2, c="fast")``; refused by ``to_root()`` and ``to_numexpr()``), and
 any bare call target ``f(...)`` parses as a :class:`~formulate.AST.Call` even
 if formulate does not know ``f`` (rendered verbatim by ``to_python()`` and
@@ -834,7 +841,11 @@ of every table on this page, with a reduction only as the outermost operation
 (see :ref:`issues-engines`).
 
 In both engines every function takes a fixed number of arguments, and a call
-with any other number raises ``ValueError`` before anything is computed. The
+with any other number raises ``ValueError`` before anything is computed. A
+built-in accepts only the keyword arguments
+:data:`~formulate.identifiers.KEYWORD_ARGUMENTS` lists for it, which so far is
+``round``'s ``decimals``; any other, such as ``out=`` on a ufunc, raises
+``ValueError`` when converting or evaluating. The
 reductions take exactly one: NumExpr's optional axis argument is not accepted,
 since what they reduce is always fixed: every axis after the first, which is
 all the values of each entry.

@@ -383,6 +383,13 @@ here: which axes are reduced is fixed, as in ROOT. Converting an expression
 does not check this table, so a function missing from it can still be
 translated with any number of arguments."""
 
+KEYWORD_ARGUMENTS: dict[str, frozenset[str]] = {"round": frozenset({"decimals"})}
+"""The keyword arguments a built-in function accepts, which Python syntax can
+pass by name, as in ``round(x, decimals=1)``. Any other keyword is refused when
+converting and before evaluating: a NumPy ufunc would take ``out=`` as the
+array to overwrite, and most functions take none at all. A keyword counts
+towards the function's :data:`ARITIES`. User functions accept any keyword."""
+
 # https://numexpr.readthedocs.io/en/latest/user_guide.html#supported-functions
 NUMEXPR_FUNCTIONS = {
     "sqrt": "sqrt",

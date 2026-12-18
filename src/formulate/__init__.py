@@ -349,8 +349,8 @@ def evaluate(
     """Compute an expression on arrays.
 
     The first axis of every array is the entries: ``Sum$``, ``Min$`` and the
-    other reductions give one value per entry, as in ROOT, and ``arr[i]``
-    picks a position within every entry. The default ``"python"`` engine
+    other reductions give one value per entry, as in ROOT, and ROOT syntax's
+    ``arr[i]`` picks a position within every entry. The default ``"python"`` engine
     dispatches through Python's :mod:`operator` module and NumPy ufuncs with
     native Python/NumPy typing, preserving containers such as pandas
     ``Series`` and NumPy object arrays. In ROOT syntax, integers become
@@ -378,9 +378,11 @@ def evaluate(
         the expression has no variables.
     :param syntax: the language a string `expression` is written in:
         ``"python"`` (the default), ``"numexpr"`` or ``"root"``. It matters:
-        ``a^b`` is XOR in Python and NumExpr and a power in ROOT, and ROOT
-        syntax computes arithmetic and function arguments (except ``Length$``)
-        in floating point. Ignored when `expression` is already parsed.
+        ``a^b`` is XOR in Python and NumExpr and a power in ROOT, ``x[0]`` is
+        the first entry in Python and the first element of every entry in ROOT
+        (see :ref:`issues-python-vs-root-indexing`), and ROOT syntax computes
+        arithmetic and function arguments (except ``Length$``) in floating
+        point. Ignored when `expression` is already parsed.
     :param engine: what computes the result. ``"python"`` (the default)
         dispatches through Python operators and NumPy ufuncs with native
         Python/NumPy types and containers, and supports the most. ``"numexpr"``

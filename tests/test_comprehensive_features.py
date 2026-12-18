@@ -6,6 +6,8 @@ only one of them has.
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pytest
 from ordered_set import OrderedSet
@@ -40,10 +42,8 @@ def test_double_star_is_exponentiation_in_both():
     ("expr", "root", "python"),
     [
         ("arr[0]", "arr[0]", "arr[:, 0]"),
-        ("arr[i]", "arr[i]", "arr[:, i]"),
-        ("arr[i][j]", "arr[i][j]", "arr[:, i, j]"),
+        ("arr[2][1]", "arr[2][1]", "arr[:, 2, 1]"),
         ("tree.branch[0]", "tree.branch[0]", "tree.branch[:, 0]"),
-        ("arr[i+1]", "arr[(i + 1)]", "arr[:, (i + 1)]"),
     ],
 )
 def test_array_indexing(expr, root, python):
@@ -51,6 +51,28 @@ def test_array_indexing(expr, root, python):
     assert isinstance(parsed, Matrix)
     assert parsed.to_root() == root
     assert parsed.to_python() == python
+
+
+@pytest.mark.parametrize(
+    ("expr", "root", "written"),
+    [
+        ("arr[i]", "arr[i]", "i"),
+        ("arr[0][j]", "arr[0][j]", "j"),
+        ("arr[i+1]", "arr[(i + 1)]", "i + 1"),
+        ("arr[-1]", "arr[(-1)]", "-1; negative indices are not supported"),
+    ],
+)
+def test_array_indexing_by_anything_but_a_fixed_position_has_no_python_form(
+    expr, root, written
+):
+    # `arr[:, i]` with an array `i` is NumPy's outer indexing: every entry by
+    # every index, not one element per entry as in ROOT.
+    parsed = formulate.from_root(expr)
+    assert parsed.to_root() == root
+    with pytest.raises(
+        ValueError, match=f"indices in Python, not {re.escape(written)}\\."
+    ):
+        parsed.to_python()
 
 
 def test_numexpr_has_no_array_indexing():

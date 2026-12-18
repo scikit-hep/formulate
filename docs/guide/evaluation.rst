@@ -287,16 +287,19 @@ user-defined callables:
   skipping built-in arity checks, so arbitrary positional and keyword arguments
   are accepted), then in formulate's built-ins, otherwise raising
   :class:`~formulate.UnknownNameError`. A key can be any spelling Python syntax
-  reads as a built-in, such as ``atan2`` or ``minimum``. A call written with an
-  ``np.`` or ``numpy.`` prefix always means NumPy's function: ``functions=``
-  can replace ``sqrt(x)`` but not ``np.sqrt(x)``.
+  reads as a built-in, such as ``atan2`` or ``minimum``. Only a call written
+  as a bare name in Python syntax can be replaced: ``functions=`` can replace
+  ``sqrt(x)``, but ``np.sqrt(x)`` always means NumPy's function, and a call in
+  ROOT or NumExpr syntax, such as ``TMath::Sqrt(x)``, always means
+  formulate's built-in.
 * **Bare names** resolve in ``variables``, then ``functions=``, then constants.
   A name passed directly to a user function, as in ``apply(sqrt, x)``, can
   also be a built-in function, which is the one the name runs when called:
   ``apply(sum, x)`` sums every entry, as ``sum(x)`` does. Anywhere else, such
   a name with no value is a missing variable.
-* **Keyword arguments** work on both user functions and built-ins (for example
-  ``round(px / 3, decimals=1)``).
+* **Keyword arguments** work on user functions, and on the built-ins
+  :data:`~formulate.identifiers.KEYWORD_ARGUMENTS` lists (for example
+  ``round(px / 3, decimals=1)``); any other raises ``ValueError``.
 * **Attribute access** on computed or parenthesized expressions (such as
   ``(x + y).real`` or ``(x).thing.other``) goes through a guarded lookup that
   refuses private names (starting with ``_``), unsafe Python frame/code

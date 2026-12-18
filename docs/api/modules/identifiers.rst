@@ -14,6 +14,7 @@ guide already lays them out side by side.
 .. autodata:: formulate.identifiers.BINARY_OPERATORS
 .. autodata:: formulate.identifiers.NAMESPACES
 .. autodata:: formulate.identifiers.ARITIES
+.. autodata:: formulate.identifiers.KEYWORD_ARGUMENTS
 
 Backend spellings
 ---------------------------------------
