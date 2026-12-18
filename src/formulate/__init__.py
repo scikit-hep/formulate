@@ -391,15 +391,16 @@ def evaluate(
         render, with a reduction only as the outermost operation. Both work on
         NumPy and awkward arrays, jagged ones included.
     :param functions: optional mapping of user-defined functions for
-        ``engine="python"``. Bare call targets are resolved in `functions`
-        first (accepting any Python spelling such as ``atan2`` or ``minimum``,
-        shadowing built-ins and skipping built-in arity checks so arbitrary
-        positional and keyword arguments are accepted), then in formulate's
-        built-ins, otherwise raising :class:`UnknownNameError`. Calls written
-        with an explicit ``np.``/``numpy.`` prefix are never shadowed. Bare
-        names resolve in `variables`, then `functions`, then (only when passed
-        directly as an argument to a user function, e.g. ``apply(sqrt, x)``)
-        built-in functions, then constants.
+        ``engine="python"``. In Python syntax, bare call targets are resolved
+        in `functions` first (accepting any Python spelling such as ``atan2``
+        or ``minimum``, replacing built-ins and skipping built-in arity and
+        keyword checks so arbitrary positional and keyword arguments are
+        accepted), then in formulate's built-ins, otherwise raising
+        :class:`UnknownNameError`. Calls in ROOT or NumExpr syntax, and calls
+        written with an explicit ``np.``/``numpy.`` prefix, are never
+        replaced. Bare names resolve in `variables`, then `functions`, then
+        (only when passed directly as an argument to a user function, e.g.
+        ``apply(sqrt, x)``) built-in functions, then constants.
     :returns: the computed value (an array, scalar, ``Series``, or a tuple for
         ROOT's ``a:b``). A bare variable is returned untouched by the
         ``"python"`` engine; the ``"numexpr"`` engine returns a
